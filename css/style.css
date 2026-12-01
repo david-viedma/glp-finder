@@ -44,13 +44,19 @@ button, input { font: inherit; }
 .layout { flex: 1; display: flex; flex-direction: column; }
 .panel { order: 1; }
 .mapwrap { order: 0; position: relative; }
-#map { height: 42vh; min-height: 260px; background: #e5e3df; }
+/* svh = height with the browser bars shown, so the map doesn't resize while
+   the mobile address bar slides in and out. */
+#map { height: 62vh; height: 62svh; min-height: 300px; background: #e5e3df; }
 #map.picking { cursor: crosshair; outline: 3px solid var(--brand); outline-offset: -3px; }
 
+/* Desktop: the page is exactly one screen tall; the panel scrolls on its own and
+   the map fills the rest. min-height: 0 everywhere stops flex items from growing
+   to their content height (which made the map as tall as the station list). */
 @media (min-width: 900px) {
-  .layout { flex-direction: row; height: calc(100vh - 70px); min-height: 520px; }
-  .panel { order: 0; width: 420px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); }
-  .mapwrap { order: 1; flex: 1; display: flex; flex-direction: column; }
+  body { height: 100vh; height: 100dvh; min-height: 560px; }
+  .layout { flex-direction: row; flex: 1 1 0; min-height: 0; }
+  .panel { order: 0; width: 420px; flex: none; min-height: 0; overflow-y: auto; border-right: 1px solid var(--line); }
+  .mapwrap { order: 1; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   #map { height: auto; flex: 1; }
 }
 
@@ -192,3 +198,4 @@ button, input { font: inherit; }
 .mkp-cl { padding: 5px 7px; font-size: 13px; box-shadow: 0 0 0 3px rgba(255,255,255,.6), 0 1px 4px rgba(0,0,0,.5); }
 .mkp-cl small { font-size: 10px; font-weight: 600; opacity: .9; }
 .mkp-none { background: var(--neutral); }
+.me { background: #1e88e5; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.3), 0 1px 4px rgba(0,0,0,.4); }

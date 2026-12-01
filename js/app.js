@@ -90,8 +90,10 @@
   // the moves between the two cluster groups below and corrupt their state.
   var cluster = L.markerClusterGroup({
     chunkedLoading: false,
-    maxClusterRadius: 50,
-    disableClusteringAtZoom: 14,
+    // Keep clustering at every zoom (instead of disableClusteringAtZoom) so that
+    // stations at the same spot never hide each other: at max zoom a tap on the
+    // bubble spreads them out ("spiderfy").
+    maxClusterRadius: function (z) { return z >= 15 ? 20 : 50; },
     showCoverageOnHover: false,
     iconCreateFunction: function (c) {
       var n = c.getChildCount();
@@ -140,7 +142,7 @@
         var wrap = el('div', 'popup');
         wrap.appendChild(card(layer._idx, true));
         return wrap;
-      }, { maxWidth: 300, minWidth: 220 });
+      }, { maxWidth: 300, minWidth: 220, autoPanPaddingTopLeft: [52, 10], autoPanPaddingBottomRight: [10, 10] });
       return m;
     });
     refreshMarkerSet();
@@ -150,8 +152,7 @@
   // cluster group (priceLayer), whose bubbles show the cheapest price inside.
   // Everything else lives in the plain blue cluster group.
   var priceLayer = L.markerClusterGroup({
-    maxClusterRadius: 36,
-    disableClusteringAtZoom: 15,
+    maxClusterRadius: 60,   // labels are ~70-95 px wide; smaller radii let them overlap
     showCoverageOnHover: false,
     iconCreateFunction: function (c) {
       var kids = c.getAllChildMarkers(), best = null, allLpg = true;
@@ -162,6 +163,10 @@
       });
       // A marker group only ever holds priced stations, so best is always set;
       // fall back to a neutral bubble rather than a misleading price.
+      if (best && kids.length === 1) {
+        // Shouldn't happen, but never show a "+0" bubble.
+        return priceLabel('', best.tier, best.p, null, allLpg);
+      }
       if (!best) {
         var none = el('span', 'mkp mkp-cl mkp-none', String(kids.length));
         return L.divIcon({ html: none, className: 'mkp-wrap', iconSize: [0, 0] });
@@ -222,8 +227,11 @@
     state.dist = d;
 
     if (!userMarker) {
-      userMarker = L.circleMarker([lat, lon], {
-        radius: 9, color: '#fff', weight: 3, fillColor: '#1e88e5', fillOpacity: 1, interactive: false
+      // An HTML marker (not an SVG circleMarker): SVG layers are scaled during
+      // zoom animations, which made the dot balloon after big zoom jumps.
+      userMarker = L.marker([lat, lon], {
+        icon: L.divIcon({ className: 'me', iconSize: [18, 18] }),
+        interactive: false, keyboard: false, zIndexOffset: 1000
       }).addTo(map);
       radiusCircle = L.circle([lat, lon], {
         radius: state.radius * 1000, color: '#1e88e5', weight: 2, fillOpacity: 0.06, interactive: false

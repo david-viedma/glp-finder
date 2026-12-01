@@ -63,15 +63,16 @@ button, input { font: inherit; }
 /* ---------- controls ---------- */
 .controls { padding: 12px 14px 4px; display: grid; gap: 12px; }
 
-/* Segmented control: the blue "frame" is the fieldset background showing through
-   a 2px padding, so a selected (blue) segment blends into it with no
-   anti-aliased light fringe at the rounded corners. */
-.fuel { border: 0; margin: 0; padding: 2px; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px;
-  border-radius: var(--radius); background: var(--brand); }
+/* Segmented control: a white track with a thin blue outline; the selected
+   option is a blue pill sitting inside it with a white gap all around. Each
+   segment draws its own rounded background (no overflow clipping), so there is
+   no anti-aliased fringe at the corners. */
+.fuel { margin: 0; padding: 3px; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 3px;
+  border: 2px solid var(--brand); border-radius: var(--radius); background: #fff; }
 .fuel label { position: relative; }
 .fuel input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.fuel span { display: block; text-align: center; padding: 11px 6px; font-weight: 700; color: var(--brand); background: #fff;
-  border-radius: calc(var(--radius) - 2px); }
+.fuel span { display: block; text-align: center; padding: 9px 6px; font-weight: 700; color: var(--brand); background: transparent;
+  border-radius: calc(var(--radius) - 5px); }
 .fuel input:checked + span { background: var(--brand); color: #fff; }
 .fuel input:focus-visible + span { outline: 3px solid #ffb300; outline-offset: -3px; }
 
@@ -203,3 +204,5 @@ button, input { font: inherit; }
 .me { background: #1e88e5; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.3), 0 1px 4px rgba(0,0,0,.4); }
 .legend > span { display: inline-flex; align-items: center; }
 .legend .sw, .legend .sw-badge { vertical-align: baseline; }
+.check.forced { color: var(--muted); }
+.check.forced input { opacity: .8; }

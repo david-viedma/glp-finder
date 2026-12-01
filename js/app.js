@@ -186,7 +186,10 @@
   });
   map.addLayer(priceLayer);
 
-  function visible(i) { return !state.lpgOnly || state.stations[i].lpg != null; }
+  // With GLP selected only LPG stations are shown, whatever the checkbox
+  // preference (state.lpgOnly) says for Gasolina 95.
+  function lpgFilterOn() { return state.fuel === 'lpg' || state.lpgOnly; }
+  function visible(i) { return !lpgFilterOn() || state.stations[i].lpg != null; }
 
   // A marker must never be in both groups at once: always take it out of its
   // old group before adding it to the new one (clearLayers() on a group also
@@ -315,7 +318,7 @@
     state.tiers = tiers;
   }
 
-  var pending = false, pendingFit = false;
+  var pending = false, pendingFit = false, needMarkerSet = false;
   function update(fit) {
     pendingFit = pendingFit || !!fit;
     if (pending) return;
@@ -330,6 +333,7 @@
       }
       // Regroup markers first, then start any zoom, so the two never overlap.
       refreshMarkerIcons();
+      if (needMarkerSet && markers.length) { needMarkerSet = false; refreshMarkerSet(); }
       renderLists();
       if (state.pos && pendingFit) {
         var b = L.latLng(state.pos.lat, state.pos.lon).toBounds(state.radius * 2000);
@@ -424,7 +428,7 @@
 
   function showOnMap(i) {
     var m = markers[i];
-    if (state.lpgOnly && state.stations[i].lpg == null) {
+    if (state.fuel !== 'lpg' && state.lpgOnly && state.stations[i].lpg == null) {
       $('lpg-only').checked = false;
       state.lpgOnly = false;
       savePrefs();
@@ -550,7 +554,15 @@
     document.querySelector('input[name="fuel"][value="' + state.fuel + '"]').checked = true;
     $('radius').value = state.radius;
     $('radius-val').textContent = state.radius + ' km';
-    $('lpg-only').checked = state.lpgOnly;
+    syncLpgCheckbox();
+  }
+
+  function syncLpgCheckbox() {
+    var box = $('lpg-only'), forced = state.fuel === 'lpg';
+    box.checked = lpgFilterOn();
+    box.disabled = forced;
+    box.closest('label').classList.toggle('forced', forced);
+    box.closest('label').title = forced ? 'Con GLP seleccionado solo se muestran gasolineras con GLP' : '';
   }
 
   document.querySelectorAll('input[name="fuel"]').forEach(function (r) {
@@ -558,7 +570,9 @@
       state.fuel = r.value;
       state.cheapShown = PAGE_SIZE;
       updateFuelCaption();
+      syncLpgCheckbox();
       savePrefs();
+      needMarkerSet = true;   // the LPG filter may have changed with the fuel
       update(false);
     });
   });

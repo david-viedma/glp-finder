@@ -90,6 +90,11 @@
   // the moves between the two cluster groups below and corrupt their state.
   var cluster = L.markerClusterGroup({
     chunkedLoading: false,
+    // No cluster split/merge animations: they move markers around and restore
+    // them ~300 ms later, and when we regroup markers in the meantime the restore
+    // throws inside markercluster, leaving it stuck "animating" and showing stale
+    // bubbles. The map's own zoom animation is unaffected.
+    animate: false,
     // Keep clustering at every zoom (instead of disableClusteringAtZoom) so that
     // stations at the same spot never hide each other: at max zoom a tap on the
     // bubble spreads them out ("spiderfy").
@@ -152,6 +157,7 @@
   // cluster group (priceLayer), whose bubbles show the cheapest price inside.
   // Everything else lives in the plain blue cluster group.
   var priceLayer = L.markerClusterGroup({
+    animate: false,   // see the blue cluster group above
     maxClusterRadius: 60,   // labels are ~70-95 px wide; smaller radii let them overlap
     showCoverageOnHover: false,
     iconCreateFunction: function (c) {
@@ -315,16 +321,17 @@
       if (state.pos) {
         compute();
         radiusCircle.setRadius(state.radius * 1000);
-        if (pendingFit) {
-          var b = L.latLng(state.pos.lat, state.pos.lon).toBounds(state.radius * 2000);
-          map.fitBounds(b, { padding: [10, 10] });
-        }
       } else {
         state.cheap = []; state.near = []; state.tiers = new Map();
       }
-      pendingFit = false;
+      // Regroup markers first, then start any zoom, so the two never overlap.
       refreshMarkerIcons();
       renderLists();
+      if (state.pos && pendingFit) {
+        var b = L.latLng(state.pos.lat, state.pos.lon).toBounds(state.radius * 2000);
+        map.fitBounds(b, { padding: [10, 10] });
+      }
+      pendingFit = false;
     });
   }
 

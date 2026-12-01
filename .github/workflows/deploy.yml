@@ -1,0 +1,65 @@
+name: Update prices and deploy
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # hourly, off the top of the hour to avoid peak queueing
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# Never run two deployments at once; let a running one finish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # On any fetch/parse/validation failure the script exits non-zero, the
+      # job fails (GitHub emails the repo owner) and nothing is deployed, so the
+      # previously published site and data stay online unchanged.
+      - name: Fetch station prices
+        run: python3 -I scripts/fetch_stations.py --out data/stations.json
+
+      - name: Assemble site
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site
+          cp index.html _site/
+          cp -r css js vendor data _site/
+          test -s _site/data/stations.json
+          python3 -I -c "import json,sys; d=json.load(open('_site/data/stations.json',encoding='utf-8')); assert d['count']>=10000, d['count']; print(d['count'], 'stations, updated', d['updated'])" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://nominatim.openstreetmap.org; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#0b5394">
+  <meta name="description" content="Encuentra las gasolineras más baratas cerca de ti en España (Gasolina 95 y GLP).">
+  <title>Gasolina barata cerca</title>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="vendor/leaflet.markercluster/MarkerCluster.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Gasolina barata cerca</h1>
+    <p id="updated" class="updated" aria-live="polite">Cargando precios…</p>
+  </header>
+
+  <main class="layout">
+    <section class="panel" aria-label="Controles y resultados">
+      <div class="controls">
+        <fieldset class="fuel" aria-label="Combustible">
+          <label><input type="radio" name="fuel" value="g95" checked><span>Gasolina 95</span></label>
+          <label><input type="radio" name="fuel" value="lpg"><span>GLP</span></label>
+        </fieldset>
+
+        <div class="radius">
+          <label for="radius">Radio: <strong id="radius-val">10 km</strong></label>
+          <input id="radius" type="range" min="1" max="50" step="1" value="10">
+        </div>
+
+        <label class="check"><input id="lpg-only" type="checkbox"> Mostrar en el mapa solo gasolineras con GLP</label>
+
+        <div class="locate">
+          <button id="btn-gps" type="button" class="btn">📍 Usar mi ubicación</button>
+          <button id="btn-pick" type="button" class="btn btn-ghost" aria-pressed="false">Elegir en el mapa</button>
+        </div>
+
+        <form id="search" class="search" role="search">
+          <input id="search-q" type="search" placeholder="Buscar localidad (p. ej. Teruel)" autocomplete="off" aria-label="Buscar localidad">
+          <button type="submit" class="btn btn-ghost">Buscar</button>
+        </form>
+        <ul id="search-results" class="search-results" hidden></ul>
+
+        <p id="status" class="status" aria-live="polite"></p>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button id="tab-cheap" role="tab" aria-selected="true" aria-controls="list-cheap" type="button">Más baratas</button>
+        <button id="tab-near" role="tab" aria-selected="false" aria-controls="list-near" type="button">Más cercanas</button>
+      </div>
+      <div id="list-cheap" class="list" role="tabpanel" aria-labelledby="tab-cheap"></div>
+      <div id="list-near" class="list" role="tabpanel" aria-labelledby="tab-near" hidden></div>
+    </section>
+
+    <section class="mapwrap" aria-label="Mapa">
+      <div id="map"></div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw tier-cheap"></i>Barata</span>
+        <span><i class="sw tier-mid"></i>Media</span>
+        <span><i class="sw tier-exp"></i>Cara</span>
+        <span><i class="sw sw-lpg"></i><i class="sw-tag">GLP</i>Tiene GLP</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>Datos: Ministerio para la Transición Ecológica y el Reto Demográfico — Geoportal de Hidrocarburos.
+      Mapa © colaboradores de OpenStreetMap.</p>
+    <p>Tu ubicación se usa solo en este navegador: no se envía a ningún servidor.
+      Si buscas una localidad, solo el texto buscado se envía a Nominatim (OpenStreetMap).</p>
+  </footer>
+
+  <dialog id="go-dialog" class="go-dialog" aria-labelledby="go-title">
+    <h2 id="go-title"></h2>
+    <p id="go-addr" class="go-addr"></p>
+    <div id="go-links" class="go-links"></div>
+    <button id="go-close" type="button" class="btn btn-ghost">Cancelar</button>
+  </dialog>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/leaflet.markercluster/leaflet.markercluster.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

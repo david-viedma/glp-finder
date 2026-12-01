@@ -131,6 +131,7 @@ button, input { font: inherit; }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font-size: .88rem; }
 .dist { font-weight: 700; }
 .other { color: var(--lpg); font-weight: 600; }
+.other-none { color: var(--muted); font-weight: 400; font-style: italic; }
 .badge { display: inline-block; font-size: .72rem; font-weight: 800; color: #fff; background: var(--lpg);
   border-radius: 4px; padding: 0 5px; margin-left: 6px; vertical-align: middle; }
 .card-actions { display: flex; flex-direction: column; gap: 6px; justify-content: center; }

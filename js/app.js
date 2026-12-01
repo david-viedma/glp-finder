@@ -369,6 +369,10 @@
     if (state.dist) meta.appendChild(el('span', 'dist', fmtDist(state.dist[i])));
     if (s.h) meta.appendChild(el('span', 'hours', '🕒 ' + s.h));
     if (s[other] != null) meta.appendChild(el('span', 'other', FUELS[other] + ' ' + fmtPrice(s[other])));
+    // In GLP mode, say explicitly when a station has no Gasolina 95 (rare, ~2%),
+    // so a missing price isn't mistaken for missing data. Not shown in 95 mode,
+    // where ~90% of stations have no GLP and the line would be noise.
+    else if (f === 'lpg') meta.appendChild(el('span', 'other other-none', 'Sin ' + FUELS[other]));
     main.appendChild(meta);
     li.appendChild(main);
 

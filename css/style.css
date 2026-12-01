@@ -160,11 +160,12 @@ button, input { font: inherit; }
 .mkp.tier-cheap { background: var(--cheap); }
 .mkp.tier-mid { background: var(--mid); }
 .mkp.tier-exp { background: var(--exp); }
-.mkp.has-glp { display: flex; padding: 0; overflow: hidden; }
-.mkp.has-glp .mkp-v { padding: 4px 6px; }
-.mkp-cl.has-glp .mkp-v { padding: 5px 7px; }
-.mkp-glp { display: flex; align-items: center; background: var(--lpg); color: #fff;
-  font: 800 10px/1 system-ui, sans-serif; letter-spacing: .02em; padding: 0 5px; }
+.mkp-badge { position: absolute; top: -10px; right: -10px; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--lpg); border: 2px solid #fff; box-shadow: 0 1px 2px rgba(0,0,0,.4);
+  display: flex; align-items: center; justify-content: center; font: 800 10px/1 system-ui, sans-serif; color: #fff; }
+.fuel-cap { background: #fff; color: var(--brand); border: 2px solid var(--brand); border-radius: 8px;
+  padding: 5px 9px; font: 700 13px/1.2 system-ui, sans-serif; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+.fuel-cap.is-lpg { color: var(--lpg); border-color: var(--lpg); }
 
 .cl { background: rgba(11,83,148,.85); color: #fff; border-radius: 50%; border: 3px solid rgba(255,255,255,.8);
   display: flex; align-items: center; justify-content: center; font: 700 13px/1 system-ui, sans-serif; }
@@ -176,8 +177,9 @@ button, input { font: inherit; }
 .sw.tier-mid { background: var(--mid); }
 .sw.tier-exp { background: var(--exp); }
 .sw-lpg { background: var(--lpg); border-radius: 2px; }
-.sw-tag { display: inline-block; background: var(--lpg); color: #fff; font: 800 10px/1 system-ui, sans-serif;
-  border-radius: 4px; padding: 3px 4px; margin-right: 5px; vertical-align: 1px; }
+.sw-badge { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--lpg); color: #fff; font: 800 9px/1 system-ui, sans-serif; font-style: normal;
+  margin-right: 5px; vertical-align: -3px; }
 
 /* ---------- dialog ---------- */
 .go-dialog { border: 0; border-radius: 16px; padding: 16px; width: min(420px, calc(100vw - 24px)); }
@@ -199,3 +201,5 @@ button, input { font: inherit; }
 .mkp-cl small { font-size: 10px; font-weight: 600; opacity: .9; }
 .mkp-none { background: var(--neutral); }
 .me { background: #1e88e5; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.3), 0 1px 4px rgba(0,0,0,.4); }
+.legend > span { display: inline-flex; align-items: center; }
+.legend .sw, .legend .sw-badge { vertical-align: baseline; }

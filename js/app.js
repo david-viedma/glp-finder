@@ -124,13 +124,17 @@
   // Price label: [price (+n)] with an attached purple "GLP" tail when the
   // station(s) sell LPG. The tail is omitted while LPG is the selected fuel,
   // since every priced station then has it.
+  // Price label: price (+n). Stations that also sell LPG get a purple "G"
+  // corner badge, kept outside the price so it isn't read as "this is the LPG
+  // price". Omitted while LPG is the selected fuel (every station has it then).
   function priceLabel(cls, tier, price, extra, lpg) {
-    var tail = lpg && state.fuel !== 'lpg';
-    var span = el('span', 'mkp ' + cls + ' tier-' + tier + (tail ? ' has-glp' : ''));
-    var v = el('span', 'mkp-v', nfPrice.format(price));
-    if (extra) v.appendChild(el('small', null, extra));
-    span.appendChild(v);
-    if (tail) span.appendChild(el('b', 'mkp-glp', 'GLP'));
+    var span = el('span', 'mkp ' + cls + ' tier-' + tier, nfPrice.format(price));
+    if (extra) span.appendChild(el('small', null, extra));
+    if (lpg && state.fuel !== 'lpg') {
+      var badge = el('b', 'mkp-badge', 'G');
+      badge.title = 'También tiene GLP';
+      span.appendChild(badge);
+    }
     return L.divIcon({ html: span, className: 'mkp-wrap', iconSize: [0, 0] });
   }
 
@@ -525,7 +529,24 @@
   });
 
   // ------------------------------------------------------------------ controls
+  // Caption on the map saying which fuel the price labels refer to.
+  var FuelCaption = L.Control.extend({
+    options: { position: 'topright' },
+    onAdd: function () {
+      var div = el('div', 'fuel-cap');
+      L.DomEvent.disableClickPropagation(div);
+      return div;
+    }
+  });
+  var fuelCaption = new FuelCaption().addTo(map);
+  function updateFuelCaption() {
+    var div = fuelCaption.getContainer();
+    div.textContent = 'Precios: ' + FUELS[state.fuel];
+    div.classList.toggle('is-lpg', state.fuel === 'lpg');
+  }
+
   function syncControls() {
+    updateFuelCaption();
     document.querySelector('input[name="fuel"][value="' + state.fuel + '"]').checked = true;
     $('radius').value = state.radius;
     $('radius-val').textContent = state.radius + ' km';
@@ -536,6 +557,7 @@
     r.addEventListener('change', function () {
       state.fuel = r.value;
       state.cheapShown = PAGE_SIZE;
+      updateFuelCaption();
       savePrefs();
       update(false);
     });

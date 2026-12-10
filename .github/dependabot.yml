@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Keep the SHA-pinned Actions in .github/workflows/ up to date. Pull requests
+  # update both the commit SHA and the "# vX.Y.Z" comment.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]       # one pull request for all Actions
+    commit-message:
+      prefix: "ci"

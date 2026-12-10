@@ -64,7 +64,9 @@ Ministry REST API ──(hourly GitHub Action)──► scripts/fetch_stations.p
 - All text from the dataset and from Nominatim is inserted with `textContent` / DOM APIs, never
   `innerHTML`. A Content-Security-Policy restricts scripts to the site itself.
 - The workflow uses minimal permissions (`contents: read` to build; `pages: write` +
-  `id-token: write` only in the deploy job) and Actions pinned to commit SHAs.
+  `id-token: write` only in the deploy job) and Actions pinned to commit SHAs. Dependabot
+  (`.github/dependabot.yml`) opens one monthly pull request to bump those pins; nothing changes
+  until you merge it.
 
 ## Run locally
 

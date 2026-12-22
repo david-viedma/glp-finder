@@ -18,7 +18,10 @@ jobs:
     steps:
       - name: Try each address
         run: |
-          set -u
+          # GitHub runs this with "bash -e": a failed curl would end the step at
+          # the first blocked address. Failures are what we're measuring, so
+          # keep going and report every address.
+          set +e -u
           {
             echo "## Reachability from a GitHub runner"
             echo

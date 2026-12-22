@@ -8,3 +8,4 @@ __pycache__/
 
 # Local tooling
 .claude/settings.local.json
+.venv/

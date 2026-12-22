@@ -1094,7 +1094,8 @@
     if (!Array.isArray(rows)) throw new DataError('faltan las gasolineras');
     if (rows.length < MIN_STATIONS) throw new DataError('solo ' + rows.length + ' gasolineras');
     // Guard against renamed fields: these must exist on (nearly) every row.
-    ['id', 'brand', 'address', 'province', 'hours', 'lat', 'lon', 'g95', 'lpg'].forEach(function (k) {
+    // (The station ID is optional, as in Python: the spreadsheet source has none.)
+    ['brand', 'address', 'province', 'hours', 'lat', 'lon', 'g95', 'lpg'].forEach(function (k) {
       var missing = 0;
       for (var i = 0; i < rows.length; i++) if (!rows[i] || !(F[k] in rows[i])) missing++;
       if (missing > rows.length * MAX_BAD_ROW_RATIO) throw new DataError('falta el campo ' + F[k]);
@@ -1104,20 +1105,19 @@
     rows.forEach(function (r) {
       var sid, lat, lon, g95, lpg;
       try {
-        sid = String(r[F.id]).trim();
+        sid = r[F.id] == null ? '' : String(r[F.id]).trim();
         lat = parseNum(r[F.lat]); lon = parseNum(r[F.lon]);
         g95 = parseNum(r[F.g95]); lpg = parseNum(r[F.lpg]);
       } catch (e) { bad++; return; }
-      if (!sid || seen.has(sid)) { bad++; return; }
+      if (sid && seen.has(sid)) { bad++; return; }   // a repeated station ID
       if (lat == null || lon == null || !inRange(lat, LAT_RANGE) || !inRange(lon, LON_RANGE)) return;
       if (g95 != null && !inRange(g95, PRICE_RANGE)) g95 = null;
       if (lpg != null && !inRange(lpg, PRICE_RANGE)) lpg = null;
       if (g95 == null && lpg == null) return;
-      seen.add(sid);
+      if (sid) seen.add(sid);
       if (g95 != null) g95n++;
       if (lpg != null) lpgn++;
       out.push({
-        id: sid,
         b: cleanText(r[F.brand]),
         a: cleanText(r[F.address]).replace(/[ ,]+$/, ''),
         t: cleanText(r[F.locality]) || cleanText(r[F.municipality]),
@@ -1133,9 +1133,10 @@
     if (out.length < MIN_STATIONS) throw new DataError('solo ' + out.length + ' gasolineras válidas');
     if (g95n < MIN_STATIONS * 0.8) throw new DataError('muy pocos precios de Gasolina 95');
     if (lpgn < 300) throw new DataError('muy pocos precios de GLP');
+    // Same order as Python: province, town, address, lat, lon.
+    var cmp = function (x, y) { return x < y ? -1 : x > y ? 1 : 0; };
     out.sort(function (a, b) {
-      var x = /^\d+$/.test(a.id), y = /^\d+$/.test(b.id);
-      return x && y ? a.id - b.id : x !== y ? (x ? -1 : 1) : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      return cmp(a.p, b.p) || cmp(a.t, b.t) || cmp(a.a, b.a) || a.lat - b.lat || a.lon - b.lon;
     });
     return { updated: updated, count: out.length, s: out };
   }

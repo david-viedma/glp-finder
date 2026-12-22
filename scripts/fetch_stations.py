@@ -6,7 +6,10 @@ Standard library only. Exits non-zero (and leaves any existing output file
 untouched) on any fetch, parse or validation failure.
 
 Usage:
-    python scripts/fetch_stations.py [--out data/stations.json] [--input raw.json]
+    python scripts/fetch_stations.py [--out data/stations.json] [--input raw.json] [--retries 3]
+
+transform() is mirrored in JavaScript by transformRaw() in js/app.js (the
+in-browser "Actualizar precios"): keep field names, limits and checks in step.
 """
 
 import argparse
@@ -70,11 +73,11 @@ def tls_context():
     return ctx
 
 
-def fetch_raw():
+def fetch_raw(retries=RETRIES_PER_SOURCE):
     errors = []
     ctx = tls_context()
     for url in SOURCES:
-        for attempt in range(1, RETRIES_PER_SOURCE + 1):
+        for attempt in range(1, retries + 1):
             try:
                 log(f"GET {url} (attempt {attempt})")
                 req = urllib.request.Request(
@@ -92,7 +95,7 @@ def fetch_raw():
             except (urllib.error.URLError, TimeoutError, OSError, ValueError, DataError) as e:
                 errors.append(f"{url} #{attempt}: {e}")
                 log(f"  failed: {e}")
-                if attempt < RETRIES_PER_SOURCE:
+                if attempt < retries:
                     time.sleep(5 * attempt)
     raise DataError("all sources failed:\n  " + "\n  ".join(errors))
 
@@ -233,13 +236,15 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="data/stations.json", help="output file")
     ap.add_argument("--input", help="parse a previously downloaded raw JSON file instead of fetching")
+    ap.add_argument("--retries", type=int, default=RETRIES_PER_SOURCE, choices=range(1, 6),
+                    metavar="N", help="attempts per source (1-5, default %(default)s)")
     args = ap.parse_args(argv)
     try:
         if args.input:
             with open(args.input, "rb") as f:
                 raw = json.loads(f.read().decode("utf-8-sig"))
         else:
-            raw = fetch_raw()
+            raw = fetch_raw(args.retries)
         result = transform(raw)
         write_atomic(args.out, result)
     except (DataError, OSError, ValueError) as e:

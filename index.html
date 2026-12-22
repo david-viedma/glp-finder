@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://nominatim.openstreetmap.org https://routing.openstreetmap.de; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://nominatim.openstreetmap.org https://routing.openstreetmap.de https://energia.serviciosmin.gob.es; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#0b5394">
   <meta name="description" content="Encuentra las gasolineras más baratas cerca de ti en España (Gasolina 95 y GLP).">
   <title>Gasolina barata cerca</title>
@@ -16,6 +16,11 @@
   <header class="top">
     <h1>Gasolina barata cerca</h1>
     <p id="updated" class="updated" aria-live="polite">Cargando precios…</p>
+    <div id="refresh" class="refresh" hidden>
+      <button id="btn-update" type="button" class="btn-update">Actualizar precios (~12 MB)</button>
+      <progress id="update-progress" class="update-progress" max="1" value="0" hidden></progress>
+      <p id="update-msg" class="update-msg" aria-live="polite"></p>
+    </div>
   </header>
 
   <main class="layout">
@@ -113,6 +118,8 @@
       Mapa © colaboradores de OpenStreetMap.</p>
     <p>Tu ubicación se usa solo en este navegador: no se envía a ningún servidor.
       Si buscas una localidad, solo el texto buscado se envía a Nominatim (OpenStreetMap).
+      Si pulsas «Actualizar precios», tu navegador descarga los precios directamente del Ministerio
+      (unos 12 MB), que recibe tu dirección IP pero no tu ubicación; se guardan en este dispositivo.
       Si calculas una ruta, las coordenadas de origen y destino se envían al servidor de rutas de FOSSGIS
       (OpenStreetMap), que las guarda en su registro.</p>
   </footer>

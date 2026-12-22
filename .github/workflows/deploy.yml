@@ -27,11 +27,29 @@ jobs:
         with:
           persist-credentials: false
 
-      # On any fetch/parse/validation failure the script exits non-zero, the
-      # job fails (GitHub emails the repo owner) and nothing is deployed, so the
-      # previously published site and data stay online unchanged.
+      # On any fetch/parse/validation failure the script exits non-zero.
+      # - Scheduled runs: the job fails (GitHub emails the repo owner) and
+      #   nothing is deployed, so the published site and data stay unchanged.
+      # - Push / manual runs: the next step reuses the prices that are live on
+      #   the site, so code changes can still deploy while the Ministry can't
+      #   be reached from GitHub (one attempt per source, to fail fast).
       - name: Fetch station prices
-        run: python3 -I scripts/fetch_stations.py --out data/stations.json
+        id: fetch
+        continue-on-error: ${{ github.event_name != 'schedule' }}
+        run: python3 -I scripts/fetch_stations.py --out data/stations.json --retries ${{ github.event_name == 'schedule' && '3' || '1' }}
+
+      # Same checks as for fresh data apply in "Assemble site" (count >= 10,000),
+      # so an empty or truncated file is never published.
+      - name: Reuse the live prices (fetch failed)
+        if: steps.fetch.outcome == 'failure'
+        env:
+          LIVE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/stations.json
+        run: |
+          set -euo pipefail
+          echo "::warning title=Prices not refreshed::Could not fetch from the Ministry; redeploying the prices already live on the site."
+          mkdir -p data
+          curl -fsSL --proto '=https' --max-time 60 --max-filesize 20000000 -o data/stations.json "$LIVE_URL"
+          echo "⚠️ Prices not refreshed: reused the live data/stations.json." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assemble site
         run: |

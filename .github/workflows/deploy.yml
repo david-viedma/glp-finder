@@ -2,7 +2,7 @@ name: Update prices and deploy
 
 on:
   schedule:
-    - cron: "17 * * * *"   # hourly, off the top of the hour to avoid peak queueing
+    - cron: "17 6 * * *"   # daily at 06:17 UTC (07:17 / 08:17 in Madrid), off the hour to avoid peak queueing
   workflow_dispatch:
   push:
     branches: [main]

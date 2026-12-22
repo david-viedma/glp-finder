@@ -7,7 +7,7 @@
   var DATA_URL = 'data/stations.json';
   var NEAREST_N = 10;
   var PAGE_SIZE = 30;
-  var STALE_MS = 3 * 60 * 60 * 1000;
+  var STALE_MS = 26 * 60 * 60 * 1000;   // one daily update plus a margin for late runs
   var FUELS = { g95: 'Gasolina 95', lpg: 'GLP' };
   var PREFS_KEY = 'cff-prefs';
   var MAX_CORRIDOR = 10;   // km; the route corridor slider's maximum
@@ -1036,7 +1036,7 @@
   $('tab-near').addEventListener('click', function () { setTab('near'); });
 
   // ------------------------------------------------------------------ price update in the browser
-  // When the published prices are old (the hourly job can't always reach the
+  // When the published prices are old (the daily job can't always reach the
   // Ministry), the visitor can download them straight from the Ministry: its
   // server allows cross-origin requests. Only on a button press: it's ~12 MB
   // and it sends the visitor's IP address (never the location) to the Ministry.

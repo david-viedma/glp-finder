@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Fetch Spanish fuel station prices from the Ministry REST service and write a
-compact JSON file for the static frontend.
+"""Fetch Spanish fuel station prices from the Ministry and write a compact JSON
+file for the static frontend.
 
-Standard library only. Exits non-zero (and leaves any existing output file
-untouched) on any fetch, parse or validation failure.
+Sources, tried in order:
+  1. the Geoportal's hourly spreadsheet of all stations (.xls). Since Dec 2026
+     it's the only Ministry source GitHub's runners can reach. Reading it needs
+     xlrd (scripts/requirements.txt), installed with hash checking in CI;
+  2. the REST service on its current host, then on its old host. Standard
+     library only.
+Every source is converted to the REST service's row format and goes through
+the same transform() and checks.
+
+Exits non-zero (and leaves any existing output file untouched) on any fetch,
+parse or validation failure.
 
 Usage:
-    python scripts/fetch_stations.py [--out data/stations.json] [--input raw.json] [--retries 3]
+    python scripts/fetch_stations.py [--out data/stations.json] [--input raw.json|prices.xls] [--retries 3]
 
 transform() is mirrored in JavaScript by transformRaw() in js/app.js (the
 in-browser "Actualizar precios"): keep field names, limits and checks in step.
@@ -23,10 +32,14 @@ import time
 import urllib.error
 import urllib.request
 
+# (kind, url): "xls" = Geoportal spreadsheet, "rest" = REST service JSON.
 SOURCES = [
-    "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/",
-    "https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/",
+    ("xls", "https://geoportalgasolineras.es/geoportal/resources/files/preciosEESS_es.xls"),
+    ("rest", "https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/"),
+    ("rest", "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/"),
 ]
+MAX_DOWNLOAD = 60 * 1024 * 1024   # refuse absurdly large responses
+XLS_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")   # OLE2 container (.xls)
 USER_AGENT = "cheap-fuel-finder/1.0 (static site data job)"
 TIMEOUT_S = 180
 RETRIES_PER_SOURCE = 3
@@ -52,6 +65,20 @@ F_LON = "Longitud (WGS84)"
 F_G95 = "Precio Gasolina 95 E5"
 F_LPG = "Precio Gases licuados del petróleo"
 
+# Spreadsheet column -> REST field. The spreadsheet has no station ID (IDEESS).
+XLS_COLUMNS = {
+    "Provincia": F_PROVINCE,
+    "Municipio": F_MUNICIPALITY,
+    "Localidad": F_LOCALITY,
+    "Dirección": F_ADDRESS,
+    "Longitud": F_LON,
+    "Latitud": F_LAT,
+    "Precio gasolina 95 E5": F_G95,
+    "Precio gases licuados del petróleo": F_LPG,
+    "Rótulo": F_BRAND,
+    "Horario": F_HOURS,
+}
+
 
 class DataError(Exception):
     pass
@@ -76,22 +103,27 @@ def tls_context():
 def fetch_raw(retries=RETRIES_PER_SOURCE):
     errors = []
     ctx = tls_context()
-    for url in SOURCES:
+    for kind, url in SOURCES:
+        if kind == "xls" and not have_xlrd():
+            errors.append(f"{url}: skipped, xlrd is not installed")
+            log(f"skip {url}: xlrd is not installed (pip install -r scripts/requirements.txt)")
+            continue
         for attempt in range(1, retries + 1):
             try:
                 log(f"GET {url} (attempt {attempt})")
-                req = urllib.request.Request(
-                    url, headers={"Accept": "application/json", "User-Agent": USER_AGENT}
-                )
+                accept = "application/vnd.ms-excel" if kind == "xls" else "application/json"
+                req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": USER_AGENT})
                 with urllib.request.urlopen(req, timeout=TIMEOUT_S, context=ctx) as resp:
                     if resp.status != 200:
                         raise DataError(f"HTTP {resp.status}")
                     ctype = resp.headers.get("Content-Type", "")
-                    if "json" not in ctype:
+                    if kind == "rest" and "json" not in ctype:
                         raise DataError(f"unexpected Content-Type {ctype!r}")
-                    body = resp.read()
+                    body = resp.read(MAX_DOWNLOAD + 1)
+                if len(body) > MAX_DOWNLOAD:
+                    raise DataError("response too large")
                 log(f"  got {len(body):,} bytes")
-                return json.loads(body.decode("utf-8-sig"))
+                return parse_body(body)
             except (urllib.error.URLError, TimeoutError, OSError, ValueError, DataError) as e:
                 errors.append(f"{url} #{attempt}: {e}")
                 log(f"  failed: {e}")
@@ -101,6 +133,74 @@ def fetch_raw(retries=RETRIES_PER_SOURCE):
 
 
 # --------------------------------------------------------------------------- parse
+
+def parse_body(body):
+    """Raw bytes from any source -> REST-shaped dict (see xls_to_rest)."""
+    if body[:8] == XLS_MAGIC:
+        return xls_to_rest(body)
+    return json.loads(body.decode("utf-8-sig"))
+
+
+def have_xlrd():
+    try:
+        import xlrd  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def norm_header(s):
+    return " ".join(str(s).split()).casefold()
+
+
+def xls_to_rest(body):
+    """Convert the Geoportal spreadsheet to the REST service's shape:
+    {"Fecha", "ResultadoConsulta", "ListaEESSPrecio": [rows keyed by REST field names]}.
+    Rows before the header hold "Fecha:" and notes; the header row starts with
+    "Provincia". Fails if any expected column is missing or renamed."""
+    try:
+        import xlrd  # only needed for this source; see scripts/requirements.txt
+    except ImportError:
+        raise DataError("xlrd is not installed (pip install -r scripts/requirements.txt)")
+    try:
+        book = xlrd.open_workbook(file_contents=body, on_demand=True)
+        sheet = book.sheet_by_index(0)
+    except Exception as e:  # xlrd raises its own error types for corrupt files
+        raise DataError(f"unreadable spreadsheet: {e}")
+
+    fecha, header_row = None, None
+    for r in range(min(sheet.nrows, 15)):
+        first = norm_header(sheet.cell_value(r, 0))
+        if first == "fecha:" and sheet.ncols > 1:
+            fecha = str(sheet.cell_value(r, 1)).strip()
+        elif first == "provincia":
+            header_row = r
+            break
+    if header_row is None:
+        raise DataError("spreadsheet header row not found")
+    if not fecha:
+        raise DataError("spreadsheet date not found")
+
+    headers = [norm_header(h) for h in sheet.row_values(header_row)]
+    cols = {}
+    for name, field in XLS_COLUMNS.items():
+        hits = [i for i, h in enumerate(headers) if h == norm_header(name)]
+        if len(hits) != 1:
+            raise DataError(f"spreadsheet column {name!r} {'missing' if not hits else 'repeated'} (renamed upstream?)")
+        cols[field] = hits[0]
+
+    def cell(v):
+        # Cells are text ("1,399"); a numeric cell is passed on as its value.
+        return v.strip() if isinstance(v, str) else ("" if v == "" else repr(float(v)))
+
+    rows = []
+    for r in range(header_row + 1, sheet.nrows):
+        values = sheet.row_values(r)
+        if not any(str(v).strip() for v in values):
+            continue
+        rows.append({field: cell(values[i]) if i < len(values) else "" for field, i in cols.items()})
+    return {"Fecha": fecha, "ResultadoConsulta": "OK", "ListaEESSPrecio": rows}
+
 
 def parse_num(s):
     """'1,459' -> 1.459 ; '' -> None. Raises ValueError on garbage."""
@@ -125,11 +225,16 @@ def madrid_offset_hours(naive_local):
 
 
 def parse_fecha(s):
-    """'01/12/2026 1:19:37' (Madrid local) -> ISO 8601 with offset."""
-    try:
-        naive = dt.datetime.strptime(s.strip(), "%d/%m/%Y %H:%M:%S")
-    except (AttributeError, ValueError) as e:
-        raise DataError(f"bad Fecha {s!r}: {e}")
+    """'01/12/2026 1:19:37' or '22/12/2026 18:00' (Madrid local) -> ISO 8601 with offset."""
+    naive = None
+    for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M"):
+        try:
+            naive = dt.datetime.strptime(s.strip(), fmt)
+            break
+        except (AttributeError, ValueError):
+            pass
+    if naive is None:
+        raise DataError(f"bad Fecha {s!r}")
     tz = dt.timezone(dt.timedelta(hours=madrid_offset_hours(naive)))
     return naive.replace(tzinfo=tz).isoformat()
 
@@ -155,7 +260,8 @@ def transform(data):
         raise DataError(f"only {len(rows)} rows in source (< {MIN_STATIONS})")
 
     # Guard against renamed fields: these must exist on (nearly) every row.
-    required = [F_ID, F_BRAND, F_ADDRESS, F_PROVINCE, F_HOURS, F_LAT, F_LON, F_G95, F_LPG]
+    # (F_ID is optional: the spreadsheet source has no station IDs.)
+    required = [F_BRAND, F_ADDRESS, F_PROVINCE, F_HOURS, F_LAT, F_LON, F_G95, F_LPG]
     for f in required:
         missing = sum(1 for r in rows if f not in r)
         if missing > len(rows) * MAX_BAD_ROW_RATIO:
@@ -164,7 +270,7 @@ def transform(data):
     out, bad, no_fuel, bad_coords, seen = [], 0, 0, 0, set()
     for r in rows:
         try:
-            sid = str(r[F_ID]).strip()
+            sid = str(r.get(F_ID) or "").strip()
             lat = parse_num(r[F_LAT])
             lon = parse_num(r[F_LON])
             g95 = parse_num(r[F_G95])
@@ -172,7 +278,7 @@ def transform(data):
         except (KeyError, ValueError, AttributeError, TypeError):
             bad += 1
             continue
-        if not sid or sid in seen:
+        if sid and sid in seen:   # a repeated station ID (REST source only)
             bad += 1
             continue
         if lat is None or lon is None or not in_range(lat, LAT_RANGE) or not in_range(lon, LON_RANGE):
@@ -185,9 +291,9 @@ def transform(data):
         if g95 is None and lpg is None:
             no_fuel += 1
             continue
-        seen.add(sid)
+        if sid:
+            seen.add(sid)
         out.append({
-            "id": sid,
             "b": clean_text(r.get(F_BRAND)),
             "a": clean_text(r.get(F_ADDRESS)).rstrip(" ,"),
             "t": clean_text(r.get(F_LOCALITY)) or clean_text(r.get(F_MUNICIPALITY)),
@@ -209,7 +315,8 @@ def transform(data):
     if sum(1 for s in out if s["lpg"] is not None) < 300:
         raise DataError("suspiciously few LPG prices")
 
-    out.sort(key=lambda s: int(s["id"]) if s["id"].isdigit() else s["id"])
+    # Same order whatever the source (the spreadsheet has no IDs).
+    out.sort(key=lambda s: (s["p"], s["t"], s["a"], s["lat"], s["lon"]))
     return {"updated": updated, "count": len(out), "s": out}
 
 
@@ -242,7 +349,7 @@ def main(argv=None):
     try:
         if args.input:
             with open(args.input, "rb") as f:
-                raw = json.loads(f.read().decode("utf-8-sig"))
+                raw = parse_body(f.read())
         else:
             raw = fetch_raw(args.retries)
         result = transform(raw)

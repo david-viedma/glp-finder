@@ -27,6 +27,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # xlrd reads the Geoportal spreadsheet (the only Ministry source GitHub's
+      # runners can reach). --require-hashes: only the exact pinned files install.
+      - name: Install xlrd
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --disable-pip-version-check --no-deps --require-hashes -r scripts/requirements.txt
+
       # On any fetch/parse/validation failure the script exits non-zero.
       # - Scheduled runs: the job fails (GitHub emails the repo owner) and
       #   nothing is deployed, so the published site and data stay unchanged.
@@ -36,7 +44,7 @@ jobs:
       - name: Fetch station prices
         id: fetch
         continue-on-error: ${{ github.event_name != 'schedule' }}
-        run: python3 -I scripts/fetch_stations.py --out data/stations.json --retries ${{ github.event_name == 'schedule' && '3' || '1' }}
+        run: .venv/bin/python -I scripts/fetch_stations.py --out data/stations.json --retries ${{ github.event_name == 'schedule' && '3' || '1' }}
 
       # Same checks as for fresh data apply in "Assemble site" (count >= 10,000),
       # so an empty or truncated file is never published.

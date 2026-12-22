@@ -16,11 +16,21 @@ Ministry REST API ──(daily GitHub Action)──► scripts/fetch_stations.py
 ```
 
 1. **Data pipeline** — `.github/workflows/deploy.yml` runs once a day (06:17 UTC), on manual
-   dispatch, and on every push to `main`. It runs `scripts/fetch_stations.py` (Python standard
-   library only), which:
-   - downloads the full station list (about 12 MB of JSON, ~11,500 stations) from
-     `sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/…/EstacionesTerrestres/`, falling back
-     to the mirror at `energia.serviciosmin.gob.es`;
+   dispatch, and on every push to `main`. It runs `scripts/fetch_stations.py`, which:
+   - downloads the full station list (~11,500 stations) from the first Ministry source that works:
+     1. the Geoportal's spreadsheet of all stations,
+        `geoportalgasolineras.es/geoportal/resources/files/preciosEESS_es.xls` (about 8 MB,
+        regenerated every hour). It's read with [xlrd](https://pypi.org/project/xlrd/), the
+        script's only dependency, pinned in `scripts/requirements.txt` and installed in CI with
+        `pip install --require-hashes`. The script checks that every column it uses is still there
+        under the expected name;
+     2. the REST service (about 12 MB of JSON) on its current host,
+        `energia.serviciosmin.gob.es/ServiciosRESTCarburantes/…/EstacionesTerrestres/`;
+     3. the same service on its old host, `sedeaplicaciones.minetur.gob.es`.
+
+     Since December 2026 the old host answers 503 and GitHub's runners can't connect to the current
+     one (only that server rejects them), which is why the spreadsheet comes first. Every source is
+     converted to the same rows and goes through the same checks;
    - converts decimal commas to numbers and empty strings to `null`, drops stations that sell
      neither fuel or have invalid coordinates, and rounds coordinates to 5 decimals;
    - writes a compact `data/stations.json` (~1.9 MB, ~420 KB gzipped) with the source timestamp.
@@ -33,10 +43,6 @@ Ministry REST API ──(daily GitHub Action)──► scripts/fetch_stations.py
      redeploys the `data/stations.json` that is live on the site (with a warning in the run
      summary), so code changes can still be published. The reused file goes through the same
      "at least 10,000 stations" check.
-
-   Since December 2026 the old host answers 503 and GitHub's runners can't connect to the new one
-   (`energia.serviciosmin.gob.es` seems to accept only some networks), so prices can't be refreshed
-   from GitHub; see "Updating prices from the browser" below.
 
    The data is **not committed** to the repository; it's generated fresh in every run and shipped
    only inside the Pages artifact.
@@ -98,13 +104,15 @@ location is never sent.
 ### Data format (`data/stations.json`)
 
 ```json
-{"updated": "2026-12-01T01:33:52+01:00", "count": 11003,
- "s": [{"id": "4375", "b": "REPSOL", "a": "AVENIDA CASTILLA LA MANCHA, 26", "t": "ABENGIBRE",
+{"updated": "2026-12-22T18:00:00+01:00", "count": 11010,
+ "s": [{"b": "REPSOL", "a": "AVENIDA CASTILLA LA MANCHA, 26", "t": "ABENGIBRE",
         "p": "ALBACETE", "h": "L-D: 07:00-22:00", "lat": 39.21142, "lon": -1.53917,
         "g95": 1.399, "lpg": null}]}
 ```
 
 `b` brand, `a` address, `t` town, `p` province, `h` opening hours, `g95` / `lpg` price in €/L or `null`.
+Stations are sorted by province, town and address. There is no station ID: the spreadsheet source
+doesn't have one, and the page doesn't need it.
 
 ### Privacy and security
 
@@ -125,9 +133,11 @@ location is never sent.
 
 ## Run locally
 
-Requires Python 3.9+ (no packages needed).
+Requires Python 3.9+. The spreadsheet source also needs xlrd; without it the script skips to the
+REST service:
 
 ```sh
+python -m pip install --require-hashes -r scripts/requirements.txt
 python scripts/fetch_stations.py          # writes data/stations.json
 python -m http.server 8000 --bind 127.0.0.1
 ```
@@ -139,7 +149,8 @@ Useful options:
 
 ```sh
 python scripts/fetch_stations.py --out /tmp/stations.json   # write elsewhere
-python scripts/fetch_stations.py --input raw.json           # parse a saved API response offline
+python scripts/fetch_stations.py --input raw.json           # parse a saved REST response offline
+python scripts/fetch_stations.py --input precios.xls        # …or a saved spreadsheet
 python scripts/fetch_stations.py --retries 1                # one attempt per source
 ```
 

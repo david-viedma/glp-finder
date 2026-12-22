@@ -44,6 +44,30 @@ Ministry REST API ──(hourly GitHub Action)──► scripts/fetch_stations.p
      (purple squares, and a purple "GLP" tail on price labels);
    - opens navigation in Google Maps, Waze, Apple Maps (Apple devices) or any app (`geo:` on Android).
 
+3. **Route mode ("En ruta")**: you enter an origin and a destination (town search, "📍 Yo" for your
+   position, or "Elegir en el mapa" for the destination) and pick how far from the route to look
+   (1–10 km, default 3). The page then:
+   - asks the public OSRM server run by FOSSGIS (`routing.openstreetmap.de/routed-car/…`) for the
+     road route. Only the two coordinates are sent. Requests start only when you press "Buscar ruta",
+     are limited to 1 per second, cached, and time out after 20 s. While a road route is shown, the
+     map credits FOSSGIS/OSRM and links to "Mejorar el mapa", as its usage policy asks;
+   - if that server fails or refuses, falls back to a **straight line** from A to B, drawn dashed,
+     with a warning that distances are measured to that line, not to the road;
+   - measures, in the browser, each station's distance to the route and its km along it. Route
+     segments are indexed in a 10 km grid, so each station only checks the parts of the route near
+     it. The distance to the route is a straight-line distance, not the real detour by road;
+   - lists the stations in the corridor that sell the selected fuel: **"Más baratas"** (price, then
+     position on the route) and **"En orden de ruta"** ("km 145 · a 1,2 km de la ruta"). "Empezar
+     desde" sets where the route-order list starts: **Origen** (km 0 forwards), **Mitad** (closest
+     to the halfway point first) or **Destino** (from the end backwards, "faltan 12 km");
+   - colours prices by thirds within the corridor, and draws the route, the A/B pins and the
+     corridor (a translucent band as wide as the corridor at the current zoom);
+   - in the "Ir" dialog, adds a Google Maps link for the whole trip with the station as a stop
+     (A → station → B), as well as the usual link to the station alone.
+
+   Not saved: the origin, destination and route. The mode, the corridor width and the list start are
+   remembered with the other preferences.
+
 ### Data format (`data/stations.json`)
 
 ```json
@@ -57,10 +81,12 @@ Ministry REST API ──(hourly GitHub Action)──► scripts/fetch_stations.p
 
 ### Privacy and security
 
-- Your location never leaves the browser: no analytics, no cookies, nothing is sent anywhere. Only
-  UI preferences (fuel, radius, LPG filter) are saved in `localStorage`.
+- Your location never leaves the browser: no analytics, no cookies. Only UI preferences (fuel,
+  radius, LPG filter, mode, corridor width, list start) are saved in `localStorage`.
 - If you use the town search, only the typed text is sent to Nominatim (OpenStreetMap). Requests are
   user-triggered, limited to 1 per second and cached, per the Nominatim usage policy.
+- In route mode, the origin and destination coordinates are sent to the FOSSGIS routing server, which
+  keeps them in its server log. This only happens when you press "Buscar ruta"; the footer says so.
 - All text from the dataset and from Nominatim is inserted with `textContent` / DOM APIs, never
   `innerHTML`. A Content-Security-Policy restricts scripts to the site itself.
 - The workflow uses minimal permissions (`contents: read` to build; `pages: write` +

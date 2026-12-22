@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://nominatim.openstreetmap.org; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://nominatim.openstreetmap.org https://routing.openstreetmap.de; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#0b5394">
   <meta name="description" content="Encuentra las gasolineras más baratas cerca de ti en España (Gasolina 95 y GLP).">
   <title>Gasolina barata cerca</title>
@@ -21,17 +21,23 @@
   <main class="layout">
     <section class="panel" aria-label="Controles y resultados">
       <div class="controls">
+        <fieldset class="fuel mode" aria-label="Modo">
+          <label><input type="radio" name="mode" value="near" checked><span>Cerca de mí</span></label>
+          <label><input type="radio" name="mode" value="route"><span>En ruta</span></label>
+        </fieldset>
+
         <fieldset class="fuel" aria-label="Combustible">
           <label><input type="radio" name="fuel" value="g95" checked><span>Gasolina 95</span></label>
           <label><input type="radio" name="fuel" value="lpg"><span>GLP</span></label>
         </fieldset>
 
+        <label class="check"><input id="lpg-only" type="checkbox"> Mostrar en el mapa solo gasolineras con GLP</label>
+
+        <div id="mode-near" class="mode-box">
         <div class="radius">
           <label for="radius">Radio: <strong id="radius-val">10 km</strong></label>
           <input id="radius" type="range" min="1" max="50" step="1" value="10">
         </div>
-
-        <label class="check"><input id="lpg-only" type="checkbox"> Mostrar en el mapa solo gasolineras con GLP</label>
 
         <div class="locate">
           <button id="btn-gps" type="button" class="btn">📍 Usar mi ubicación</button>
@@ -43,6 +49,34 @@
           <button type="submit" class="btn btn-ghost">Buscar</button>
         </form>
         <ul id="search-results" class="search-results" hidden></ul>
+        </div>
+
+        <div id="mode-route" class="mode-box" hidden>
+          <form id="route-form" class="route-form">
+            <div class="route-field">
+              <label for="route-a">Origen</label>
+              <div class="search">
+                <input id="route-a" type="search" placeholder="Localidad de salida" autocomplete="off">
+                <button id="route-a-me" type="button" class="btn btn-ghost">📍 Yo</button>
+              </div>
+              <ul id="route-a-results" class="search-results" hidden></ul>
+            </div>
+            <div class="route-field">
+              <label for="route-b">Destino</label>
+              <div class="search">
+                <input id="route-b" type="search" placeholder="Localidad de llegada" autocomplete="off">
+              </div>
+              <ul id="route-b-results" class="search-results" hidden></ul>
+              <button id="route-b-map" type="button" class="btn btn-ghost route-pick" aria-pressed="false">Elegir en el mapa</button>
+            </div>
+            <button type="submit" class="btn">Buscar ruta</button>
+          </form>
+          <div class="radius">
+            <label for="corridor">Distancia máxima a la ruta: <strong id="corridor-val">3 km</strong></label>
+            <input id="corridor" type="range" min="1" max="10" step="1" value="3">
+          </div>
+          <p id="route-info" class="route-info" hidden></p>
+        </div>
 
         <p id="status" class="status" aria-live="polite"></p>
       </div>
@@ -50,6 +84,14 @@
       <div class="tabs" role="tablist">
         <button id="tab-cheap" role="tab" aria-selected="true" aria-controls="list-cheap" type="button">Más baratas</button>
         <button id="tab-near" role="tab" aria-selected="false" aria-controls="list-near" type="button">Más cercanas</button>
+      </div>
+      <div id="route-start" class="route-start" hidden>
+        <span class="route-start-label" id="route-start-label">Empezar desde</span>
+        <fieldset class="fuel seg-3" aria-labelledby="route-start-label">
+          <label><input type="radio" name="rstart" value="origin" checked><span>Origen</span></label>
+          <label><input type="radio" name="rstart" value="half"><span>Mitad</span></label>
+          <label><input type="radio" name="rstart" value="dest"><span>Destino</span></label>
+        </fieldset>
       </div>
       <div id="list-cheap" class="list" role="tabpanel" aria-labelledby="tab-cheap"></div>
       <div id="list-near" class="list" role="tabpanel" aria-labelledby="tab-near" hidden></div>
@@ -70,7 +112,9 @@
     <p>Datos: Ministerio para la Transición Ecológica y el Reto Demográfico — Geoportal de Hidrocarburos.
       Mapa © colaboradores de OpenStreetMap.</p>
     <p>Tu ubicación se usa solo en este navegador: no se envía a ningún servidor.
-      Si buscas una localidad, solo el texto buscado se envía a Nominatim (OpenStreetMap).</p>
+      Si buscas una localidad, solo el texto buscado se envía a Nominatim (OpenStreetMap).
+      Si calculas una ruta, las coordenadas de origen y destino se envían al servidor de rutas de FOSSGIS
+      (OpenStreetMap), que las guarda en su registro.</p>
   </footer>
 
   <dialog id="go-dialog" class="go-dialog" aria-labelledby="go-title">

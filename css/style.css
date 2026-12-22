@@ -207,3 +207,20 @@ button, input { font: inherit; }
 .legend .sw, .legend .sw-badge { vertical-align: baseline; }
 .check.forced { color: var(--muted); }
 .check.forced input { opacity: .8; }
+
+/* ---------- route mode ---------- */
+.mode-box { display: grid; gap: 12px; }
+.mode-box[hidden], .route-start[hidden] { display: none; }
+.fuel.seg-3 { grid-template-columns: repeat(3, 1fr); }
+.fuel.seg-3 span { padding: 7px 4px; font-size: .9rem; }
+.route-form { display: grid; gap: 10px; }
+.route-field label { display: block; font-weight: 700; font-size: .95rem; margin-bottom: 4px; }
+.route-field .search-results { margin-top: 6px; }
+.route-pick { width: 100%; margin-top: 8px; }
+.route-info { margin: 0; font-size: .9rem; background: #e3f2fd; color: #0d47a1; border-radius: 10px; padding: 8px 10px; }
+.route-info.warn { background: #fff3e0; color: #8a4b00; font-weight: 600; }
+.route-start { margin: 10px 14px 0; display: grid; gap: 4px; }
+.route-start-label { font-size: .9rem; color: var(--muted); }
+.route-pin { background: #0d47a1; color: #fff; border: 3px solid #fff; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; font: 800 13px/1 system-ui, sans-serif;
+  box-shadow: 0 1px 4px rgba(0,0,0,.45); }

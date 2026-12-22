@@ -10,6 +10,7 @@
   var STALE_MS = 3 * 60 * 60 * 1000;
   var FUELS = { g95: 'Gasolina 95', lpg: 'GLP' };
   var PREFS_KEY = 'cff-prefs';
+  var MAX_CORRIDOR = 10;   // km; the route corridor slider's maximum
 
   var state = {
     stations: [],
@@ -20,10 +21,16 @@
     lpgOnly: false,
     tab: 'cheap',
     cheapShown: PAGE_SIZE,
+    nearShown: PAGE_SIZE, // route mode only ("En orden de ruta" can be long)
     picking: false,
-    tiers: new Map(),    // station index -> 'cheap' | 'mid' | 'exp' (within radius)
-    cheap: [],           // indices sorted by price within radius
-    near: []             // indices of nearest N
+    mode: 'near',        // 'near' (around a point) | 'route' (along A -> B)
+    corridor: 3,         // route mode: max km from the route
+    routeStart: 'origin', // route mode: where "En orden de ruta" starts: origin | half | dest
+    route: null,         // route mode: {coords, km, min, straight, a, b, along, off, lat0}
+    pickingDest: false,  // route mode: next map tap sets the destination
+    tiers: new Map(),    // station index -> 'cheap' | 'mid' | 'exp' (within radius / corridor)
+    cheap: [],           // indices sorted by price within radius / corridor
+    near: []             // nearest N, or (route mode) the corridor in route order
   };
 
   // ------------------------------------------------------------------ helpers
@@ -66,12 +73,18 @@
       if (p.fuel in FUELS) state.fuel = p.fuel;
       if (p.radius >= 1 && p.radius <= 50) state.radius = Math.round(p.radius);
       state.lpgOnly = !!p.lpgOnly;
+      if (p.mode === 'near' || p.mode === 'route') state.mode = p.mode;
+      if (p.corridor >= 1 && p.corridor <= MAX_CORRIDOR) state.corridor = Math.round(p.corridor);
+      if (p.routeStart === 'origin' || p.routeStart === 'half' || p.routeStart === 'dest') state.routeStart = p.routeStart;
     } catch (e) { /* ignore */ }
   }
   function savePrefs() {
-    // Only UI preferences are stored — never the location.
+    // Only UI preferences are stored — never the location, the route or its ends.
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ fuel: state.fuel, radius: state.radius, lpgOnly: state.lpgOnly }));
+      localStorage.setItem(PREFS_KEY, JSON.stringify({
+        fuel: state.fuel, radius: state.radius, lpgOnly: state.lpgOnly,
+        mode: state.mode, corridor: state.corridor, routeStart: state.routeStart
+      }));
     } catch (e) { /* ignore */ }
   }
 
@@ -248,7 +261,8 @@
       }).addTo(map);
       radiusCircle = L.circle([lat, lon], {
         radius: state.radius * 1000, color: '#1e88e5', weight: 2, fillOpacity: 0.06, interactive: false
-      }).addTo(map);
+      });
+      if (state.mode === 'near') radiusCircle.addTo(map);
     } else {
       userMarker.setLatLng([lat, lon]);
       radiusCircle.setLatLng([lat, lon]);
@@ -267,6 +281,7 @@
 
   function locate() {
     if (!('geolocation' in navigator)) {
+      if (state.mode === 'route') return;
       setPicking(true);
       setStatus('Tu navegador no permite obtener la ubicación. Toca el mapa o busca una localidad.', true);
       return;
@@ -277,6 +292,8 @@
       setPosition(p.coords.latitude, p.coords.longitude,
         'Usando tu ubicación (precisión ±' + acc + ' m).', acc > 2000);
     }, function (err) {
+      // In route mode the position is only a convenience for "📍 Yo".
+      if (state.mode === 'route') { setStatus(''); return; }
       setPicking(true);
       var msg = err.code === 1
         ? 'Permiso de ubicación denegado. Toca el mapa o busca una localidad.'
@@ -287,6 +304,10 @@
 
   map.on('click', function (e) {
     if (!state.stations.length) return;
+    if (state.mode === 'route') {
+      if (state.pickingDest) pickDestOnMap(e.latlng.lat, e.latlng.lng);
+      return;
+    }
     if (state.picking || !state.pos) {
       setPosition(e.latlng.lat, e.latlng.lng, 'Posición elegida en el mapa.');
     }
@@ -303,19 +324,39 @@
     }
     inR.sort(function (a, b) { return (st[a][f] - st[b][f]) || (d[a] - d[b]); });
     sellers.sort(function (a, b) { return d[a] - d[b]; });
+    state.cheap = inR;
+    state.near = sellers.slice(0, NEAREST_N);
+    state.tiers = priceTiers(inR);
+  }
 
-    var tiers = new Map(), n = inR.length;
+  // Thirds by price among the given stations (already sorted by price).
+  function priceTiers(sorted) {
+    var st = state.stations, f = state.fuel, tiers = new Map(), n = sorted.length;
     if (n) {
-      var q1 = st[inR[Math.floor((n - 1) / 3)]][f];
-      var q2 = st[inR[Math.floor(2 * (n - 1) / 3)]][f];
-      inR.forEach(function (i) {
+      var q1 = st[sorted[Math.floor((n - 1) / 3)]][f];
+      var q2 = st[sorted[Math.floor(2 * (n - 1) / 3)]][f];
+      sorted.forEach(function (i) {
         var p = st[i][f];
         tiers.set(i, p <= q1 ? 'cheap' : p <= q2 ? 'mid' : 'exp');
       });
     }
-    state.cheap = inR;
-    state.near = sellers.slice(0, NEAREST_N);
-    state.tiers = tiers;
+    return tiers;
+  }
+
+  // Route mode: stations selling the fuel within the corridor, by price and in
+  // route order (from the origin, from the destination backwards, or closest to
+  // the halfway point first, on either side).
+  function computeRoute() {
+    var st = state.stations, f = state.fuel, r = state.route, w = state.corridor, inR = [];
+    for (var i = 0; i < st.length; i++) if (st[i][f] != null && r.off[i] <= w) inR.push(i);
+    var along = r.along, half = r.km / 2, order;
+    if (state.routeStart === 'dest') order = function (a, b) { return along[b] - along[a]; };
+    else if (state.routeStart === 'half') {
+      order = function (a, b) { return (Math.abs(along[a] - half) - Math.abs(along[b] - half)) || (along[a] - along[b]); };
+    } else order = function (a, b) { return along[a] - along[b]; };
+    state.near = inR.slice().sort(order);
+    state.cheap = inR.sort(function (a, b) { return (st[a][f] - st[b][f]) || (along[a] - along[b]); });
+    state.tiers = priceTiers(state.cheap);
   }
 
   var pending = false, pendingFit = false, needMarkerSet = false;
@@ -325,7 +366,10 @@
     pending = true;
     requestAnimationFrame(function () {
       pending = false;
-      if (state.pos) {
+      var route = state.mode === 'route';
+      if (route && state.route) {
+        computeRoute();
+      } else if (!route && state.pos) {
         compute();
         radiusCircle.setRadius(state.radius * 1000);
       } else {
@@ -335,16 +379,42 @@
       refreshMarkerIcons();
       if (needMarkerSet && markers.length) { needMarkerSet = false; refreshMarkerSet(); }
       renderLists();
-      if (state.pos && pendingFit) {
-        var b = L.latLng(state.pos.lat, state.pos.lon).toBounds(state.radius * 2000);
-        map.fitBounds(b, { padding: [10, 10] });
+      if (pendingFit) {
+        if (route && routeLayers) {
+          map.fitBounds(routeLayers.line.getBounds(), { padding: [20, 20] });
+        } else if (!route && state.pos) {
+          var b = L.latLng(state.pos.lat, state.pos.lon).toBounds(state.radius * 2000);
+          map.fitBounds(b, { padding: [10, 10] });
+        }
       }
       pendingFit = false;
     });
   }
 
   // ------------------------------------------------------------------ rendering
-  function card(i, inPopup) {
+  function fmtKm(km) { return (km < 10 ? nfKm1 : nfKm0).format(km); }
+
+  // Position on a route card. Only the "En orden de ruta" list (fromStart)
+  // follows the chosen start; the other list and popups show plain km.
+  function routeLead(along, fromStart) {
+    var total = state.route.km;
+    if (fromStart && state.routeStart === 'dest') {
+      var left = Math.max(0, total - along);
+      return left < 0.5 ? 'en el destino' : 'faltan ' + fmtKm(left) + ' km';
+    }
+    if (fromStart && state.routeStart === 'half') {
+      var d = along - total / 2;
+      if (Math.abs(d) < 0.5) return 'en la mitad';
+      return fmtKm(Math.abs(d)) + ' km ' + (d > 0 ? 'después' : 'antes') + ' de la mitad';
+    }
+    return 'km ' + fmtKm(along);
+  }
+
+  function inCorridorData(i) {
+    return state.mode === 'route' && state.route && state.route.off[i] <= MAX_CORRIDOR;
+  }
+
+  function card(i, inPopup, list) {
     var s = state.stations[i], f = state.fuel, other = f === 'g95' ? 'lpg' : 'g95';
     var tier = state.tiers.get(i);
     var li = el(inPopup ? 'div' : 'li', 'card' + (tier ? ' tier-' + tier : ''));
@@ -366,7 +436,12 @@
     main.appendChild(el('div', 'town', s.t + (s.p && s.p !== s.t ? ' (' + s.p + ')' : '')));
 
     var meta = el('div', 'meta');
-    if (state.dist) meta.appendChild(el('span', 'dist', fmtDist(state.dist[i])));
+    if (inCorridorData(i)) {
+      var r = state.route;
+      meta.appendChild(el('span', 'dist', routeLead(r.along[i], list === 'near') + ' · a ' + fmtDist(r.off[i]) + ' de la ruta'));
+    } else if (state.mode === 'near' && state.dist) {
+      meta.appendChild(el('span', 'dist', fmtDist(state.dist[i])));
+    }
     if (s.h) meta.appendChild(el('span', 'hours', '🕒 ' + s.h));
     if (s[other] != null) meta.appendChild(el('span', 'other', FUELS[other] + ' ' + fmtPrice(s[other])));
     // In GLP mode, say explicitly when a station has no Gasolina 95 (rare, ~2%),
@@ -393,19 +468,50 @@
     return li;
   }
 
+  // A list of cards with a "Mostrar más" button; shownKey is the state field
+  // holding how many are shown.
+  function pagedList(box, items, list, shownKey) {
+    var ol = el('ol');
+    items.slice(0, state[shownKey]).forEach(function (i) { ol.appendChild(card(i, false, list)); });
+    box.appendChild(ol);
+    var rest = items.length - state[shownKey];
+    if (rest > 0) {
+      var more = el('button', 'btn btn-ghost more', 'Mostrar más (' + rest + ' restantes)');
+      more.type = 'button';
+      more.addEventListener('click', function () { state[shownKey] += PAGE_SIZE; renderLists(); });
+      box.appendChild(more);
+    }
+  }
+
   function renderLists() {
-    var fuel = FUELS[state.fuel];
-    $('tab-cheap').textContent = 'Más baratas' + (state.pos ? ' (' + state.cheap.length + ')' : '');
+    var fuel = FUELS[state.fuel], route = state.mode === 'route', ready = route ? !!state.route : !!state.pos;
+    $('tab-cheap').textContent = 'Más baratas' + (ready ? ' (' + state.cheap.length + ')' : '');
+    $('tab-near').textContent = route ? 'En orden de ruta' : 'Más cercanas';
+    $('route-start').hidden = !(route && state.route && state.tab === 'near');
 
     var cheapBox = $('list-cheap'), nearBox = $('list-near');
     cheapBox.replaceChildren();
     nearBox.replaceChildren();
 
     if (!state.stations.length) return;
-    if (!state.pos) {
-      var msg = 'Indica tu ubicación para ver las gasolineras cercanas.';
+    if (!ready) {
+      var msg = route ? 'Indica el origen y el destino y pulsa «Buscar ruta».'
+        : 'Indica tu ubicación para ver las gasolineras cercanas.';
       cheapBox.appendChild(el('p', 'empty', msg));
       nearBox.appendChild(el('p', 'empty', msg));
+      return;
+    }
+
+    if (route) {
+      if (!state.cheap.length) {
+        var none = 'No hay gasolineras con ' + fuel + ' a menos de ' + state.corridor +
+          ' km de la ruta. Aumenta la distancia máxima.';
+        cheapBox.appendChild(el('p', 'empty', none));
+        nearBox.appendChild(el('p', 'empty', none));
+        return;
+      }
+      pagedList(cheapBox, state.cheap, 'cheap', 'cheapShown');
+      pagedList(nearBox, state.near, 'near', 'nearShown');
       return;
     }
 
@@ -413,20 +519,11 @@
       cheapBox.appendChild(el('p', 'empty',
         'No hay gasolineras con ' + fuel + ' en ' + state.radius + ' km. Aumenta el radio o mira las más cercanas.'));
     } else {
-      var ol = el('ol');
-      state.cheap.slice(0, state.cheapShown).forEach(function (i) { ol.appendChild(card(i, false)); });
-      cheapBox.appendChild(ol);
-      var rest = state.cheap.length - state.cheapShown;
-      if (rest > 0) {
-        var more = el('button', 'btn btn-ghost more', 'Mostrar más (' + rest + ' restantes)');
-        more.type = 'button';
-        more.addEventListener('click', function () { state.cheapShown += PAGE_SIZE; renderLists(); });
-        cheapBox.appendChild(more);
-      }
+      pagedList(cheapBox, state.cheap, 'cheap', 'cheapShown');
     }
 
     var ol2 = el('ol');
-    state.near.forEach(function (i) { ol2.appendChild(card(i, false)); });
+    state.near.forEach(function (i) { ol2.appendChild(card(i, false, 'near')); });
     nearBox.appendChild(ol2);
   }
 
@@ -449,6 +546,7 @@
     $('tab-near').setAttribute('aria-selected', String(!cheap));
     $('list-cheap').hidden = !cheap;
     $('list-near').hidden = cheap;
+    $('route-start').hidden = !(!cheap && state.mode === 'route' && state.route);
   }
 
   // ------------------------------------------------------------------ navigation dialog
@@ -470,7 +568,18 @@
     $('go-addr').textContent = s.a + ', ' + s.t;
     var box = $('go-links');
     box.replaceChildren();
-    box.appendChild(navLink('Google Maps', 'https://www.google.com/maps/dir/?api=1&destination=' + ll, true));
+    var r = state.route;
+    if (inCorridorData(i)) {
+      // The whole trip with the station as a stop: A -> station -> B.
+      var la = r.a.lat.toFixed(5) + ',' + r.a.lon.toFixed(5), lb = r.b.lat.toFixed(5) + ',' + r.b.lon.toFixed(5);
+      var first = function (t) { return t.split(',')[0]; };
+      box.appendChild(navLink('Google Maps: ' + first(r.a.label) + ' → parada → ' + first(r.b.label),
+        'https://www.google.com/maps/dir/?api=1&origin=' + la + '&destination=' + lb + '&waypoints=' + ll +
+        '&travelmode=driving', true));
+      box.appendChild(navLink('Google Maps: solo hasta la gasolinera', 'https://www.google.com/maps/dir/?api=1&destination=' + ll));
+    } else {
+      box.appendChild(navLink('Google Maps', 'https://www.google.com/maps/dir/?api=1&destination=' + ll, true));
+    }
     box.appendChild(navLink('Waze', 'https://waze.com/ul?ll=' + ll + '&navigate=yes'));
     if (isApple) box.appendChild(navLink('Apple Maps', 'https://maps.apple.com/?daddr=' + ll));
     if (isAndroid) box.appendChild(navLink('Otra app…', 'geo:' + ll + '?q=' + ll + '(' + encodeURIComponent(s.b || 'Gasolinera') + ')'));
@@ -536,6 +645,332 @@
     });
   });
 
+  // ------------------------------------------------------------------ route mode
+  // A -> B: the road route comes from the public OSRM server run by FOSSGIS
+  // (usage policy: max 1 request/second, no heavy use, attribution + "fix the
+  // map" link). If it fails or refuses, a straight line A -> B is used instead
+  // and the page says so. Only A and B are sent; filtering happens here.
+  var ROUTE_URL = 'https://routing.openstreetmap.de/routed-car/route/v1/driving/';
+  var ROUTE_ATTR = 'Ruta: <a href="https://routing.openstreetmap.de/about.html">FOSSGIS / OSRM</a> · ' +
+    '<a href="https://www.openstreetmap.org/fixthemap">Mejorar el mapa</a>';   // constant text, no data
+  var ends = { a: null, b: null };             // chosen endpoints {lat, lon, label}
+  var routeLayers = null;                      // {corridor, line, a, b, lat0}
+  var routeAttr = false;
+  var lastRoute = 0, routeCache = new Map();
+
+  function fetchRoute(a, b) {
+    var key = [a.lat, a.lon, b.lat, b.lon].map(function (v) { return v.toFixed(5); }).join(',');
+    if (routeCache.has(key)) return Promise.resolve(routeCache.get(key));
+    var wait = Math.max(0, lastRoute + 1100 - Date.now()); // policy: max 1 request/second
+    lastRoute = Date.now() + wait;
+    var timer = null;
+    return new Promise(function (r) { setTimeout(r, wait); }).then(function () {
+      var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      if (ctl) timer = setTimeout(function () { ctl.abort(); }, 20000);
+      var url = ROUTE_URL + a.lon.toFixed(5) + ',' + a.lat.toFixed(5) + ';' + b.lon.toFixed(5) + ',' + b.lat.toFixed(5) +
+        '?overview=full&geometries=geojson&alternatives=false&steps=false';
+      return fetch(url, { headers: { Accept: 'application/json' }, signal: ctl ? ctl.signal : undefined });
+    }).then(function (r) {
+      if (timer) clearTimeout(timer);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      var rt = j && j.code === 'Ok' && Array.isArray(j.routes) ? j.routes[0] : null;
+      var c = rt && rt.geometry && rt.geometry.coordinates;
+      if (!Array.isArray(c) || c.length < 2) throw new Error(j && j.code ? String(j.code) : 'sin ruta');
+      var coords = [];
+      for (var i = 0; i < c.length; i++) {
+        var lon = Number(c[i] && c[i][0]), lat = Number(c[i] && c[i][1]);
+        if (isFinite(lat) && isFinite(lon)) coords.push([lat, lon]);
+      }
+      if (coords.length < 2) throw new Error('geometría vacía');
+      var res = { coords: coords, km: Number(rt.distance) / 1000, min: Number(rt.duration) / 60, straight: false };
+      routeCache.set(key, res);
+      return res;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  function straightRoute(a, b) {
+    return { coords: [[a.lat, a.lon], [b.lat, b.lon]], km: haversine(a.lat, a.lon, b.lat, b.lon), min: null, straight: true };
+  }
+
+  // For every station: km along the route to its nearest point (along) and the
+  // straight-line distance to the route (off; Infinity beyond MAX_CORRIDOR).
+  // Segments are split into pieces no longer than MAX_CORRIDOR and indexed in a
+  // grid of MAX_CORRIDOR-sized cells, so each station only checks nearby pieces.
+  function analyseRoute(coords) {
+    var rad = Math.PI / 180, n = coords.length, G = MAX_CORRIDOR;
+    var lat0 = 0, minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+    coords.forEach(function (c) {
+      lat0 += c[0];
+      if (c[0] < minLat) minLat = c[0]; if (c[0] > maxLat) maxLat = c[0];
+      if (c[1] < minLon) minLon = c[1]; if (c[1] > maxLon) maxLon = c[1];
+    });
+    lat0 /= n;
+    var kx = 111.32 * Math.cos(lat0 * rad), ky = 110.574;     // km per degree near the route
+    var cum = new Float64Array(n);
+    for (var i = 1; i < n; i++) cum[i] = cum[i - 1] + haversine(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+
+    var grid = new Map();
+    function cellKey(cx, cy) { return cx + ':' + cy; }
+    for (var s = 0; s < n - 1; s++) {
+      var x1 = coords[s][1] * kx, y1 = coords[s][0] * ky, x2 = coords[s + 1][1] * kx, y2 = coords[s + 1][0] * ky;
+      var parts = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / G));
+      for (var k = 0; k < parts; k++) {
+        var t0 = k / parts, t1 = (k + 1) / parts;
+        var p = { s: s, t0: t0, t1: t1,
+          x1: x1 + (x2 - x1) * t0, y1: y1 + (y2 - y1) * t0, x2: x1 + (x2 - x1) * t1, y2: y1 + (y2 - y1) * t1 };
+        var cx0 = Math.floor((Math.min(p.x1, p.x2) - G) / G), cx1 = Math.floor((Math.max(p.x1, p.x2) + G) / G);
+        var cy0 = Math.floor((Math.min(p.y1, p.y2) - G) / G), cy1 = Math.floor((Math.max(p.y1, p.y2) + G) / G);
+        for (var cx = cx0; cx <= cx1; cx++) {
+          for (var cy = cy0; cy <= cy1; cy++) {
+            var key = cellKey(cx, cy), list = grid.get(key);
+            if (list) list.push(p); else grid.set(key, [p]);
+          }
+        }
+      }
+    }
+
+    var st = state.stations, along = new Float32Array(st.length), off = new Float32Array(st.length).fill(Infinity);
+    var dLat = G / ky * 1.2, dLon = G / (111.32 * Math.cos(Math.max(Math.abs(minLat), Math.abs(maxLat)) * rad)) * 1.2;
+    for (var j = 0; j < st.length; j++) {
+      var sl = st[j].lat, so = st[j].lon;
+      if (sl < minLat - dLat || sl > maxLat + dLat || so < minLon - dLon || so > maxLon + dLon) continue;
+      var x = so * kx, y = sl * ky;
+      var cand = grid.get(cellKey(Math.floor(x / G), Math.floor(y / G)));
+      if (!cand) continue;
+      var best = Infinity, bp = null, bt = 0;
+      for (var q = 0; q < cand.length; q++) {
+        var pc = cand[q], dx = pc.x2 - pc.x1, dy = pc.y2 - pc.y1, l2 = dx * dx + dy * dy;
+        var t = l2 ? Math.max(0, Math.min(1, ((x - pc.x1) * dx + (y - pc.y1) * dy) / l2)) : 0;
+        var ex = pc.x1 + dx * t - x, ey = pc.y1 + dy * t - y, d2 = ex * ex + ey * ey;
+        if (d2 < best) { best = d2; bp = pc; bt = t; }
+      }
+      if (!bp || best > G * G * 1.3) continue;
+      // Exact distance to the nearest route point (the flat projection is only used to find it).
+      var T = bp.t0 + (bp.t1 - bp.t0) * bt, A = coords[bp.s], B = coords[bp.s + 1];
+      var d = haversine(sl, so, A[0] + (B[0] - A[0]) * T, A[1] + (B[1] - A[1]) * T);
+      if (d > G) continue;
+      off[j] = d;
+      along[j] = cum[bp.s] + (cum[bp.s + 1] - cum[bp.s]) * T;
+    }
+    return { along: along, off: off, lat0: lat0 };
+  }
+
+  // The corridor is drawn as a translucent line whose stroke is as wide as the
+  // corridor (2 x distance) at the current zoom, so its edges are "distance km
+  // from the route" (within a few % across Spain's latitudes).
+  function corridorWeight() {
+    var mpp = 156543.03392 * Math.cos(routeLayers.lat0 * Math.PI / 180) / Math.pow(2, map.getZoom());
+    return Math.max(2, 2 * state.corridor * 1000 / mpp);
+  }
+  function refreshCorridor() {
+    if (routeLayers) routeLayers.corridor.setStyle({ weight: corridorWeight() });
+  }
+  map.on('zoomend', refreshCorridor);
+
+  function pinIcon(letter) {
+    return L.divIcon({ html: el('span', null, letter), className: 'route-pin', iconSize: [26, 26] });
+  }
+
+  function clearRouteLayers() {
+    if (!routeLayers) return;
+    ['corridor', 'line', 'a', 'b'].forEach(function (k) { routeLayers[k].remove(); });
+    routeLayers = null;
+  }
+
+  function showRouteLayers(on) {
+    if (routeLayers) {
+      ['corridor', 'line', 'a', 'b'].forEach(function (k) {
+        if (on) routeLayers[k].addTo(map); else routeLayers[k].remove();
+      });
+    }
+    var wantAttr = on && !!state.route && !state.route.straight;
+    if (wantAttr !== routeAttr) {
+      if (wantAttr) map.attributionControl.addAttribution(ROUTE_ATTR);
+      else map.attributionControl.removeAttribution(ROUTE_ATTR);
+      routeAttr = wantAttr;
+    }
+  }
+
+  function drawRoute(r) {
+    clearRouteLayers();
+    routeLayers = { lat0: r.lat0 };
+    routeLayers.corridor = L.polyline(r.coords, {
+      color: '#1e88e5', opacity: 0.16, weight: 2, lineCap: 'round', lineJoin: 'round', interactive: false, noClip: true
+    });
+    routeLayers.line = L.polyline(r.coords, {
+      color: '#0d47a1', opacity: 0.9, weight: 4, dashArray: r.straight ? '10 8' : null, interactive: false
+    });
+    routeLayers.a = L.marker(r.coords[0], { icon: pinIcon('A'), interactive: false, keyboard: false, zIndexOffset: 900 });
+    routeLayers.b = L.marker(r.coords[r.coords.length - 1], { icon: pinIcon('B'), interactive: false, keyboard: false, zIndexOffset: 900 });
+    routeLayers.corridor.setStyle({ weight: corridorWeight() });
+    showRouteLayers(state.mode === 'route');
+  }
+
+  function fmtDuration(min) {
+    var h = Math.floor(min / 60), m = Math.round(min % 60);
+    if (m === 60) { h += 1; m = 0; }
+    return h ? h + ' h ' + m + ' min' : m + ' min';
+  }
+
+  function setRoute(r, a, b, reason) {
+    var geo = analyseRoute(r.coords);
+    state.route = { coords: r.coords, km: r.km, min: r.min, straight: r.straight, a: a, b: b,
+      along: geo.along, off: geo.off, lat0: geo.lat0 };
+    state.cheapShown = PAGE_SIZE;
+    state.nearShown = PAGE_SIZE;
+    drawRoute(state.route);
+    var info = $('route-info');
+    info.hidden = false;
+    info.classList.toggle('warn', r.straight);
+    if (r.straight) {
+      info.textContent = 'No se pudo obtener la ruta por carretera' + (reason ? ' (' + reason + ')' : '') +
+        '. Se usa una línea recta de ' + nfKm0.format(r.km) + ' km: las distancias se miden respecto a esa línea, ' +
+        'no a la carretera.';
+      setStatus('Ruta aproximada en línea recta.', true);
+    } else {
+      info.textContent = a.label + ' → ' + b.label + ': ' + nfKm0.format(r.km) + ' km por carretera, unas ' +
+        fmtDuration(r.min) + '.';
+      setStatus('');
+    }
+    update(true);
+  }
+
+  function shortName(name) { return name.split(',').slice(0, 2).join(',').trim(); }
+
+  function pickEnd(which, p) {
+    ends[which] = { lat: p.lat, lon: p.lon, label: shortName(p.name) || p.name };
+    $('route-' + which).value = ends[which].label;
+    $('route-' + which + '-results').hidden = true;
+    return ends[which];
+  }
+
+  // Resolve one endpoint from its text box: reuse the chosen place if the text
+  // is unchanged, else geocode it (a list is shown when there are several).
+  function resolveEnd(which) {
+    var q = $('route-' + which).value.trim(), name = which === 'a' ? 'el origen' : 'el destino';
+    if (ends[which] && ends[which].label === q) return Promise.resolve(ends[which]);
+    ends[which] = null;
+    if (q.length < 2) { setStatus('Indica ' + name + '.', true); return Promise.resolve(null); }
+    return nominatim(q).then(function (res) {
+      var box = $('route-' + which + '-results');
+      box.replaceChildren();
+      if (!res.length) { box.hidden = true; setStatus('No se encontró "' + q + '".', true); return null; }
+      if (res.length === 1) return pickEnd(which, res[0]);
+      res.forEach(function (p) {
+        var li = el('li'), btn = el('button', null, p.name);
+        btn.type = 'button';
+        btn.addEventListener('click', function () { pickEnd(which, p); submitRoute(); });
+        li.appendChild(btn);
+        box.appendChild(li);
+      });
+      box.hidden = false;
+      setStatus('Elige ' + name + ':');
+      return null;
+    });
+  }
+
+  var routeBusy = false;
+  function submitRoute() {
+    if (!state.stations.length || routeBusy) return;
+    routeBusy = true;
+    var a;
+    resolveEnd('a').then(function (pa) {
+      a = pa;
+      return a ? resolveEnd('b') : null;
+    }).then(function (b) {
+      if (!a || !b) return;
+      if (haversine(a.lat, a.lon, b.lat, b.lon) < 1) { setStatus('El origen y el destino son el mismo lugar.', true); return; }
+      setStatus('Calculando ruta…');
+      return fetchRoute(a, b).then(function (r) {
+        setRoute(r, a, b);
+      }, function (err) {
+        setRoute(straightRoute(a, b), a, b, err && err.name === 'AbortError' ? 'sin respuesta' : (err && err.message) || '');
+      });
+    }).catch(function () {
+      setStatus('La búsqueda de localidades no está disponible ahora mismo.', true);
+    }).then(function () { routeBusy = false; });
+  }
+
+  $('route-form').addEventListener('submit', function (e) { e.preventDefault(); submitRoute(); });
+  $('route-a-me').addEventListener('click', function () {
+    function useHere(lat, lon) {
+      ends.a = { lat: lat, lon: lon, label: 'Mi ubicación' };
+      $('route-a').value = 'Mi ubicación';
+      $('route-a-results').hidden = true;
+      setStatus('Origen: tu ubicación.');
+    }
+    if (state.pos) { useHere(state.pos.lat, state.pos.lon); return; }
+    if (!('geolocation' in navigator)) { setStatus('Tu navegador no permite obtener la ubicación.', true); return; }
+    setStatus('Obteniendo ubicación…');
+    navigator.geolocation.getCurrentPosition(function (p) {
+      useHere(p.coords.latitude, p.coords.longitude);
+    }, function () {
+      setStatus('No se pudo obtener tu ubicación. Escribe la localidad de salida.', true);
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  });
+
+  // "Elegir en el mapa" for the destination: the next tap on the map sets it,
+  // and the route is searched straight away if the origin is filled in.
+  var MAP_POINT = 'Punto del mapa';
+  function setPickingDest(on) {
+    state.pickingDest = on;
+    $('route-b-map').setAttribute('aria-pressed', on ? 'true' : 'false');
+    $('map').classList.toggle('picking', on || state.picking);
+    if (on) {
+      setStatus('Toca el mapa para elegir el destino.');
+      $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+  function pickDestOnMap(lat, lon) {
+    ends.b = { lat: lat, lon: lon, label: MAP_POINT };
+    $('route-b').value = MAP_POINT;
+    $('route-b-results').hidden = true;
+    setPickingDest(false);
+    if ($('route-a').value.trim()) submitRoute();
+    else setStatus('Destino elegido en el mapa. Indica el origen y pulsa «Buscar ruta».');
+  }
+  $('route-b-map').addEventListener('click', function () { setPickingDest(!state.pickingDest); });
+
+  function setMode(mode, fit) {
+    state.mode = mode;
+    $('mode-near').hidden = mode !== 'near';
+    $('mode-route').hidden = mode !== 'route';
+    document.querySelector('input[name="mode"][value="' + mode + '"]').checked = true;
+    if (radiusCircle) { if (mode === 'near') radiusCircle.addTo(map); else radiusCircle.remove(); }
+    showRouteLayers(mode === 'route');
+    setPickingDest(false);
+    setPicking(false);
+    setStatus('');
+    state.cheapShown = PAGE_SIZE;
+    state.nearShown = PAGE_SIZE;
+    update(fit);
+  }
+  document.querySelectorAll('input[name="mode"]').forEach(function (r) {
+    r.addEventListener('change', function () { setMode(r.value, true); savePrefs(); });
+  });
+  $('corridor').addEventListener('input', function () {
+    state.corridor = parseInt(this.value, 10);
+    $('corridor-val').textContent = state.corridor + ' km';
+    state.cheapShown = PAGE_SIZE;
+    state.nearShown = PAGE_SIZE;
+    refreshCorridor();
+    update(false);
+  });
+  $('corridor').addEventListener('change', savePrefs);
+  document.querySelectorAll('input[name="rstart"]').forEach(function (r) {
+    r.addEventListener('change', function () {
+      state.routeStart = r.value;
+      state.nearShown = PAGE_SIZE;
+      savePrefs();
+      update(false);
+    });
+  });
+
   // ------------------------------------------------------------------ controls
   // Caption on the map saying which fuel the price labels refer to.
   var FuelCaption = L.Control.extend({
@@ -558,6 +993,9 @@
     document.querySelector('input[name="fuel"][value="' + state.fuel + '"]').checked = true;
     $('radius').value = state.radius;
     $('radius-val').textContent = state.radius + ' km';
+    $('corridor').value = state.corridor;
+    $('corridor-val').textContent = state.corridor + ' km';
+    document.querySelector('input[name="rstart"][value="' + state.routeStart + '"]').checked = true;
     syncLpgCheckbox();
   }
 
@@ -611,7 +1049,7 @@
 
   loadPrefs();
   syncControls();
-  renderLists();
+  setMode(state.mode, false);
 
   fetch(DATA_URL, { cache: 'no-cache' })
     .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })

@@ -26,9 +26,17 @@ Ministry REST API ──(hourly GitHub Action)──► scripts/fetch_stations.p
    - writes a compact `data/stations.json` (~1.9 MB, ~420 KB gzipped) with the source timestamp.
 
    If the fetch, parsing or any sanity check fails (fewer than 10,000 stations, more than 5% bad
-   rows, missing/renamed fields, too few prices…), the script exits with an error, **the job fails
-   and nothing is deployed** — the previously published site and data stay online. GitHub emails
-   you about the failed run.
+   rows, missing/renamed fields, too few prices…), the script exits with an error:
+   - on a **scheduled** run, **the job fails and nothing is deployed** — the previously published
+     site and data stay online. GitHub emails you about the failed run;
+   - on a **push or manual** run, the workflow tries each source once and, if that fails,
+     redeploys the `data/stations.json` that is live on the site (with a warning in the run
+     summary), so code changes can still be published. The reused file goes through the same
+     "at least 10,000 stations" check.
+
+   Since December 2026 the old host answers 503 and GitHub's runners can't connect to the new one
+   (`energia.serviciosmin.gob.es` seems to accept only some networks), so prices can't be refreshed
+   from GitHub; see "Updating prices from the browser" below.
 
    The data is **not committed** to the repository; it's generated fresh in every run and shipped
    only inside the Pages artifact.
@@ -36,7 +44,8 @@ Ministry REST API ──(hourly GitHub Action)──► scripts/fetch_stations.p
 2. **Frontend** — plain HTML, CSS and JavaScript, no build step. Leaflet and Leaflet.markercluster
    are vendored in `vendor/` (copied from the npm packages, integrity-checked against the npm
    registry). The page:
-   - shows "Precios actualizados: …" (highlighted if the data is more than 3 hours old);
+   - shows "Precios actualizados: …" (highlighted if the data is more than 3 hours old, with an
+     "Actualizar precios" button — see below);
    - asks for your position (GPS); if denied, you can tap the map or search for a town (Nominatim);
    - computes haversine distances locally and lists the **cheapest within the radius** (price, then
      distance) and the **10 nearest** stations that sell the selected fuel;
@@ -68,6 +77,24 @@ Ministry REST API ──(hourly GitHub Action)──► scripts/fetch_stations.p
    Not saved: the origin, destination and route. The mode, the corridor width and the list start are
    remembered with the other preferences.
 
+### Updating prices from the browser
+
+When the newest prices the page has are more than 3 hours old, the header shows **"Actualizar
+precios (~12 MB)"**. Pressing it makes the visitor's browser download the full list straight from
+`energia.serviciosmin.gob.es` (its server allows requests from any website), with a progress bar.
+The page then:
+
+- converts it with `transformRaw()` in `js/app.js`, which mirrors `transform()` in
+  `scripts/fetch_stations.py` — same fields, limits and sanity checks (keep both in step). If
+  anything fails, the current prices stay and a message says why;
+- saves the compact result (~1.9 MB) in the browser's IndexedDB and redraws the map and lists,
+  keeping the position, route and settings;
+- on every visit, uses whichever is newer: the published `stations.json` or the saved copy.
+
+It only happens on a button press: it's about 12 MB (the server doesn't compress it; 4–9 s on a
+fast connection) and it's the one moment the visitor's IP address reaches the Ministry. The
+location is never sent.
+
 ### Data format (`data/stations.json`)
 
 ```json
@@ -85,6 +112,8 @@ Ministry REST API ──(hourly GitHub Action)──► scripts/fetch_stations.p
   radius, LPG filter, mode, corridor width, list start) are saved in `localStorage`.
 - If you use the town search, only the typed text is sent to Nominatim (OpenStreetMap). Requests are
   user-triggered, limited to 1 per second and cached, per the Nominatim usage policy.
+- "Actualizar precios" downloads from the Ministry's server, which receives your IP address (not
+  your location). The result is kept in this browser's IndexedDB.
 - In route mode, the origin and destination coordinates are sent to the FOSSGIS routing server, which
   keeps them in its server log. This only happens when you press "Buscar ruta"; the footer says so.
 - All text from the dataset and from Nominatim is inserted with `textContent` / DOM APIs, never
@@ -111,6 +140,7 @@ Useful options:
 ```sh
 python scripts/fetch_stations.py --out /tmp/stations.json   # write elsewhere
 python scripts/fetch_stations.py --input raw.json           # parse a saved API response offline
+python scripts/fetch_stations.py --retries 1                # one attempt per source
 ```
 
 ## Deploy on GitHub Pages

@@ -1035,35 +1035,278 @@
   $('tab-cheap').addEventListener('click', function () { setTab('cheap'); });
   $('tab-near').addEventListener('click', function () { setTab('near'); });
 
-  // ------------------------------------------------------------------ boot
-  function showUpdated(iso) {
-    var u = $('updated'), t = new Date(iso);
-    if (isNaN(t)) { u.textContent = 'Fecha de precios desconocida'; return; }
-    var txt = new Intl.DateTimeFormat('es-ES', {
-      dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Madrid'
-    }).format(t);
-    var stale = Date.now() - t.getTime() > STALE_MS;
-    u.textContent = 'Precios actualizados: ' + txt + (stale ? ' (pueden no estar al día)' : '');
-    u.classList.toggle('stale', stale);
+  // ------------------------------------------------------------------ price update in the browser
+  // When the published prices are old (the hourly job can't always reach the
+  // Ministry), the visitor can download them straight from the Ministry: its
+  // server allows cross-origin requests. Only on a button press: it's ~12 MB
+  // and it sends the visitor's IP address (never the location) to the Ministry.
+  // The compact result is kept in IndexedDB, so it's reused on later visits
+  // until even that copy is old.
+  //
+  // transformRaw() mirrors transform() in scripts/fetch_stations.py: keep the
+  // field names, limits and checks of both in step.
+  var MINISTRY_URL = 'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/';
+  var MINISTRY_TIMEOUT_MS = 120000;
+  var MAX_DOWNLOAD = 40 * 1024 * 1024;   // refuse absurdly large responses
+  var MIN_STATIONS = 10000, MAX_BAD_ROW_RATIO = 0.05;
+  var LAT_RANGE = [27.0, 44.5], LON_RANGE = [-18.5, 4.6], PRICE_RANGE = [0.3, 5.0];
+  var F = {
+    id: 'IDEESS', brand: 'Rótulo', address: 'Dirección', locality: 'Localidad',
+    municipality: 'Municipio', province: 'Provincia', hours: 'Horario', lat: 'Latitud',
+    lon: 'Longitud (WGS84)', g95: 'Precio Gasolina 95 E5', lpg: 'Precio Gases licuados del petróleo'
+  };
+
+  function DataError(msg) { this.message = msg; }
+
+  function parseNum(v) {
+    var s = v == null ? '' : String(v).trim();
+    if (!s) return null;
+    var n = Number(s.replace(',', '.'));
+    if (!isFinite(n)) throw new DataError('número no válido');
+    return n;
+  }
+  function inRange(v, r) { return v >= r[0] && v <= r[1]; }
+  function cleanText(v) { return (v == null ? '' : String(v)).split(/\s+/).filter(Boolean).join(' '); }
+
+  // '22/12/2026 17:10:31' (Madrid local time) -> ISO 8601 with the CET/CEST
+  // offset (EU rule: summer time from the last Sunday of March 02:00 to the
+  // last Sunday of October 03:00), same as madrid_offset_hours() in Python.
+  function lastSunday(y, m) {   // m: 1-12
+    var d = new Date(Date.UTC(y, m, 0));
+    return d.getUTCDate() - d.getUTCDay();
+  }
+  function parseFecha(s) {
+    var m = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{1,2}):(\d{2}):(\d{2})$/.exec(String(s || '').trim());
+    if (!m) throw new DataError('fecha no válida');
+    var y = +m[3], mo = +m[2], d = +m[1], h = +m[4];
+    var local = Date.UTC(y, mo - 1, d, h, +m[5], +m[6]);
+    var start = Date.UTC(y, 2, lastSunday(y, 3), 2), end = Date.UTC(y, 9, lastSunday(y, 10), 3);
+    var off = local >= start && local < end ? 2 : 1;
+    var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    return m[3] + '-' + m[2] + '-' + m[1] + 'T' + p2(h) + ':' + m[5] + ':' + m[6] + '+0' + off + ':00';
   }
 
+  function transformRaw(data) {
+    if (!data || typeof data !== 'object') throw new DataError('respuesta no válida');
+    if (data.ResultadoConsulta !== 'OK') throw new DataError('el Ministerio respondió ' + String(data.ResultadoConsulta));
+    var updated = parseFecha(data.Fecha);
+    var rows = data.ListaEESSPrecio;
+    if (!Array.isArray(rows)) throw new DataError('faltan las gasolineras');
+    if (rows.length < MIN_STATIONS) throw new DataError('solo ' + rows.length + ' gasolineras');
+    // Guard against renamed fields: these must exist on (nearly) every row.
+    ['id', 'brand', 'address', 'province', 'hours', 'lat', 'lon', 'g95', 'lpg'].forEach(function (k) {
+      var missing = 0;
+      for (var i = 0; i < rows.length; i++) if (!rows[i] || !(F[k] in rows[i])) missing++;
+      if (missing > rows.length * MAX_BAD_ROW_RATIO) throw new DataError('falta el campo ' + F[k]);
+    });
+
+    var out = [], bad = 0, seen = new Set(), g95n = 0, lpgn = 0;
+    rows.forEach(function (r) {
+      var sid, lat, lon, g95, lpg;
+      try {
+        sid = String(r[F.id]).trim();
+        lat = parseNum(r[F.lat]); lon = parseNum(r[F.lon]);
+        g95 = parseNum(r[F.g95]); lpg = parseNum(r[F.lpg]);
+      } catch (e) { bad++; return; }
+      if (!sid || seen.has(sid)) { bad++; return; }
+      if (lat == null || lon == null || !inRange(lat, LAT_RANGE) || !inRange(lon, LON_RANGE)) return;
+      if (g95 != null && !inRange(g95, PRICE_RANGE)) g95 = null;
+      if (lpg != null && !inRange(lpg, PRICE_RANGE)) lpg = null;
+      if (g95 == null && lpg == null) return;
+      seen.add(sid);
+      if (g95 != null) g95n++;
+      if (lpg != null) lpgn++;
+      out.push({
+        id: sid,
+        b: cleanText(r[F.brand]),
+        a: cleanText(r[F.address]).replace(/[ ,]+$/, ''),
+        t: cleanText(r[F.locality]) || cleanText(r[F.municipality]),
+        p: cleanText(r[F.province]),
+        h: cleanText(r[F.hours]),
+        lat: Number(lat.toFixed(5)),    // rounds the exact value, like Python's round()
+        lon: Number(lon.toFixed(5)),
+        g95: g95,
+        lpg: lpg
+      });
+    });
+    if (bad > rows.length * MAX_BAD_ROW_RATIO) throw new DataError(bad + ' filas no válidas');
+    if (out.length < MIN_STATIONS) throw new DataError('solo ' + out.length + ' gasolineras válidas');
+    if (g95n < MIN_STATIONS * 0.8) throw new DataError('muy pocos precios de Gasolina 95');
+    if (lpgn < 300) throw new DataError('muy pocos precios de GLP');
+    out.sort(function (a, b) {
+      var x = /^\d+$/.test(a.id), y = /^\d+$/.test(b.id);
+      return x && y ? a.id - b.id : x !== y ? (x ? -1 : 1) : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
+    return { updated: updated, count: out.length, s: out };
+  }
+
+  // Basic shape check for data from stations.json or the saved copy.
+  function usable(d) {
+    return d && Array.isArray(d.s) && d.s.length >= MIN_STATIONS && !isNaN(new Date(d.updated));
+  }
+
+  // --- saved copy (IndexedDB). Every failure (private mode, quota…) just means "no copy".
+  var DB_NAME = 'cff', DB_STORE = 'kv', DB_KEY = 'stations';
+  function idb(mode, fn) {
+    return new Promise(function (resolve, reject) {
+      if (!('indexedDB' in window)) { reject(new Error('sin IndexedDB')); return; }
+      var open = indexedDB.open(DB_NAME, 1);
+      open.onupgradeneeded = function () { open.result.createObjectStore(DB_STORE); };
+      open.onerror = function () { reject(open.error); };
+      open.onsuccess = function () {
+        var db = open.result, tx = db.transaction(DB_STORE, mode), req = fn(tx.objectStore(DB_STORE));
+        tx.oncomplete = function () { db.close(); resolve(req && req.result); };
+        tx.onerror = tx.onabort = function () { db.close(); reject(tx.error); };
+      };
+    });
+  }
+  function loadSaved() {
+    return idb('readonly', function (s) { return s.get(DB_KEY); }).catch(function () { return null; });
+  }
+  function saveCopy(data) {
+    return idb('readwrite', function (s) { return s.put(data, DB_KEY); }).catch(function () { return null; });
+  }
+
+  // Download with progress (bytes received / Content-Length when known).
+  function downloadMinistry(onProgress) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, MINISTRY_TIMEOUT_MS) : null;
+    return fetch(MINISTRY_URL, {
+      headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
+      signal: ctl ? ctl.signal : undefined
+    }).then(function (r) {
+      if (!r.ok) throw new DataError('el Ministerio respondió HTTP ' + r.status);
+      var total = Number(r.headers.get('Content-Length')) || 0;
+      if (total > MAX_DOWNLOAD) throw new DataError('respuesta demasiado grande');
+      if (!r.body || !r.body.getReader) return r.text();
+      var reader = r.body.getReader(), chunks = [], got = 0;
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) return;
+          got += res.value.length;
+          if (got > MAX_DOWNLOAD) { reader.cancel(); throw new DataError('respuesta demasiado grande'); }
+          chunks.push(res.value);
+          onProgress(got, total);
+          return pump();
+        });
+      }
+      return pump().then(function () {
+        var all = new Uint8Array(got), pos = 0;
+        chunks.forEach(function (c) { all.set(c, pos); pos += c.length; });
+        return new TextDecoder('utf-8').decode(all);   // drops a leading BOM
+      });
+    }).then(function (text) {
+      if (timer) clearTimeout(timer);
+      return JSON.parse(text);
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  var updating = false;
+  function updateFromMinistry() {
+    if (updating) return;
+    updating = true;
+    var btn = $('btn-update'), bar = $('update-progress'), msg = $('update-msg');
+    btn.disabled = true;
+    bar.hidden = false;
+    bar.removeAttribute('value');          // indeterminate until the size is known
+    msg.textContent = 'Descargando del Ministerio…';
+    downloadMinistry(function (got, total) {
+      if (total) { bar.max = total; bar.value = got; }
+      msg.textContent = 'Descargando del Ministerio… ' + nfKm1.format(got / 1048576) + ' MB' +
+        (total ? ' de ' + nfKm1.format(total / 1048576) : '');
+    }).then(function (raw) {
+      msg.textContent = 'Procesando…';
+      var data = transformRaw(raw);
+      return saveCopy(data).then(function () {
+        applyData(data);
+        msg.textContent = 'Precios actualizados desde el Ministerio.';
+      });
+    }).catch(function (err) {
+      var why = err instanceof DataError ? err.message
+        : err && err.name === 'AbortError' ? 'el servidor no respondió a tiempo'
+        : err instanceof SyntaxError ? 'respuesta no válida'
+        : 'no se pudo conectar con el Ministerio';
+      msg.textContent = 'No se pudieron actualizar los precios (' + why + '). Se mantienen los anteriores.';
+    }).then(function () {
+      updating = false;
+      btn.disabled = false;
+      bar.hidden = true;
+    });
+  }
+  $('btn-update').addEventListener('click', updateFromMinistry);
+
+  function showUpdated(iso) {
+    var u = $('updated'), t = new Date(iso);
+    var stale = isNaN(t) || Date.now() - t.getTime() > STALE_MS;
+    if (isNaN(t)) u.textContent = 'Fecha de precios desconocida';
+    else {
+      var txt = new Intl.DateTimeFormat('es-ES', {
+        dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Madrid'
+      }).format(t);
+      u.textContent = 'Precios actualizados: ' + txt + (stale ? ' (pueden no estar al día)' : '');
+    }
+    u.classList.toggle('stale', stale);
+    u.classList.remove('error');
+    // The update box stays visible after an update so its result message can be read.
+    if (stale) $('refresh').hidden = false;
+    else if (!updating && !$('update-msg').textContent) $('refresh').hidden = true;
+    $('btn-update').hidden = !stale;
+  }
+
+  // Use a (new) data set: rebuild the markers and recompute distances, route
+  // matching and lists, keeping the current position, route and settings.
+  function applyData(data) {
+    var first = !state.stations.length;   // nothing loaded before (stations.json failed)
+    map.closePopup();
+    state.stations = data.s;
+    priceLayer.clearLayers();
+    cluster.clearLayers();
+    buildMarkers();
+    if (state.pos) {
+      var st = state.stations, d = new Float64Array(st.length);
+      for (var i = 0; i < st.length; i++) d[i] = haversine(state.pos.lat, state.pos.lon, st[i].lat, st[i].lon);
+      state.dist = d;
+    }
+    if (state.route) {
+      var geo = analyseRoute(state.route.coords);
+      state.route.along = geo.along;
+      state.route.off = geo.off;
+    }
+    state.cheapShown = PAGE_SIZE;
+    state.nearShown = PAGE_SIZE;
+    showUpdated(data.updated);
+    update(false);
+    if (first) locate();
+  }
+
+  // ------------------------------------------------------------------ boot
   loadPrefs();
   syncControls();
   setMode(state.mode, false);
 
-  fetch(DATA_URL, { cache: 'no-cache' })
+  // Use whichever is newer: the published stations.json or the copy saved on
+  // this device by an earlier "Actualizar precios".
+  var published = fetch(DATA_URL, { cache: 'no-cache' })
     .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(function (data) {
-      if (!data || !Array.isArray(data.s) || !data.s.length) throw new Error('datos vacíos');
-      state.stations = data.s;
-      showUpdated(data.updated);
-      buildMarkers();
-      renderLists();
-      locate();
-    })
-    .catch(function (err) {
+    .then(function (d) { return usable(d) ? d : null; }, function () { return null; });
+  Promise.all([published, loadSaved()]).then(function (res) {
+    var pub = res[0], saved = usable(res[1]) ? res[1] : null;
+    var data = pub && saved ? (new Date(saved.updated) > new Date(pub.updated) ? saved : pub) : pub || saved;
+    if (!data) {
       var u = $('updated');
-      u.textContent = 'No se pudieron cargar los precios (' + err.message + ').';
+      u.textContent = 'No se pudieron cargar los precios.';
       u.classList.add('error');
-    });
+      $('refresh').hidden = false;
+      $('btn-update').hidden = false;
+      return;
+    }
+    state.stations = data.s;
+    showUpdated(data.updated);
+    buildMarkers();
+    update(false);
+    locate();
+  });
 })();

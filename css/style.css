@@ -224,3 +224,14 @@ button, input { font: inherit; }
 .route-pin { background: #0d47a1; color: #fff; border: 3px solid #fff; border-radius: 50%;
   display: flex; align-items: center; justify-content: center; font: 800 13px/1 system-ui, sans-serif;
   box-shadow: 0 1px 4px rgba(0,0,0,.45); }
+
+/* ---------- price update from the Ministry ---------- */
+.refresh { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.refresh[hidden] { display: none; }
+.btn-update { border: 0; border-radius: 999px; padding: 6px 14px; min-height: 36px; background: #fff; color: var(--brand);
+  font-weight: 800; cursor: pointer; }
+.btn-update:disabled { opacity: .6; cursor: progress; }
+.btn-update:focus-visible { outline: 3px solid #ffb300; outline-offset: 2px; }
+.update-progress { flex: 1 1 140px; max-width: 260px; height: 10px; accent-color: #fff; }
+.update-msg { margin: 0; flex-basis: 100%; font-size: .88rem; }
+.update-msg:empty { display: none; }

@@ -7,7 +7,7 @@ in the browser and is hosted for free on GitHub Pages: no backend, no database, 
 ## How it works
 
 ```
-Ministry REST API ──(daily GitHub Action)──► scripts/fetch_stations.py ──► data/stations.json
+Ministry REST API ──(GitHub Action, 2x/day)──► scripts/fetch_stations.py ──► data/stations.json
                                                                               │
          GitHub Pages ◄── upload-pages-artifact + deploy-pages ◄── index.html, css/, js/, vendor/, data/
                 │
@@ -15,7 +15,7 @@ Ministry REST API ──(daily GitHub Action)──► scripts/fetch_stations.py
    Browser: loads stations.json, gets your position, computes distances locally
 ```
 
-1. **Data pipeline** — `.github/workflows/deploy.yml` runs once a day (06:17 UTC), on manual
+1. **Data pipeline** — `.github/workflows/deploy.yml` runs twice a day (06:17 and 14:17 UTC), on manual
    dispatch, and on every push to `main`. It runs `scripts/fetch_stations.py`, which:
    - downloads the full station list (~11,500 stations) from the first Ministry source that works:
      1. the Geoportal's spreadsheet of all stations,
@@ -37,9 +37,10 @@ Ministry REST API ──(daily GitHub Action)──► scripts/fetch_stations.py
 
    If the fetch, parsing or any sanity check fails (fewer than 10,000 stations, more than 5% bad
    rows, missing/renamed fields, too few prices…), the script exits with an error:
-   - on a **scheduled** run, **the job fails and nothing is deployed** — the previously published
-     site and data stay online. GitHub emails you about the failed run;
-   - on a **push or manual** run, the workflow tries each source once and, if that fails,
+   - on a **scheduled** run, the spreadsheet is retried after 5, 10 and 20 minutes (`--patient`),
+     to ride out short outages. If it still fails, **the job fails and nothing is deployed** — the
+     previously published site and data stay online. GitHub emails you about the failed run;
+   - on a **push or manual** run, the workflow does no long retries and, if the fetch fails,
      redeploys the `data/stations.json` that is live on the site (with a warning in the run
      summary), so code changes can still be published. The reused file goes through the same
      "at least 10,000 stations" check.
@@ -51,7 +52,7 @@ Ministry REST API ──(daily GitHub Action)──► scripts/fetch_stations.py
    are vendored in `vendor/` (copied from the npm packages, integrity-checked against the npm
    registry). The page:
    - shows "Precios actualizados: …", highlighted with an "Actualizar precios" button if the data
-     is more than 26 hours old, i.e. the daily update failed (see below);
+     is more than 26 hours old, i.e. the scheduled updates failed (see below);
    - asks for your position (GPS); if denied, you can tap the map or search for a town (Nominatim);
    - computes haversine distances locally and lists the **cheapest within the radius** (price, then
      distance) and the **10 nearest** stations that sell the selected fuel;
@@ -151,7 +152,7 @@ Useful options:
 python scripts/fetch_stations.py --out /tmp/stations.json   # write elsewhere
 python scripts/fetch_stations.py --input raw.json           # parse a saved REST response offline
 python scripts/fetch_stations.py --input precios.xls        # …or a saved spreadsheet
-python scripts/fetch_stations.py --retries 1                # one attempt per source
+python scripts/fetch_stations.py --patient                  # retry the spreadsheet for ~35 min
 ```
 
 ## Deploy on GitHub Pages
@@ -161,10 +162,10 @@ python scripts/fetch_stations.py --retries 1                # one attempt per so
 3. Go to **Actions → "Update prices and deploy" → Run workflow** for the first deployment (or just
    push to `main`). The site URL appears in the run summary and under Settings → Pages.
 
-After that, prices refresh once a day automatically.
+After that, prices refresh twice a day automatically.
 
 Notes:
-- GitHub may start scheduled runs a few minutes late, and **disables scheduled workflows after 60
+- GitHub may start scheduled runs late (even by hours), and **disables scheduled workflows after 60
   days without repository activity** — re-enable it from the Actions tab (or push a commit).
 - The Ministry server only offers TLS ciphers without forward secrecy, which Python excludes by
   default; the script explicitly enables OpenSSL's `DEFAULT` cipher list for it (certificate

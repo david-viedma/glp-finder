@@ -15,7 +15,7 @@ Exits non-zero (and leaves any existing output file untouched) on any fetch,
 parse or validation failure.
 
 Usage:
-    python scripts/fetch_stations.py [--out data/stations.json] [--input raw.json|prices.xls] [--retries 3]
+    python scripts/fetch_stations.py [--out data/stations.json] [--input raw.json|prices.xls] [--patient]
 
 transform() is mirrored in JavaScript by transformRaw() in js/app.js (the
 in-browser "Actualizar precios"): keep field names, limits and checks in step.
@@ -42,7 +42,11 @@ MAX_DOWNLOAD = 60 * 1024 * 1024   # refuse absurdly large responses
 XLS_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")   # OLE2 container (.xls)
 USER_AGENT = "cheap-fuel-finder/1.0 (static site data job)"
 TIMEOUT_S = 180
-RETRIES_PER_SOURCE = 3
+# Seconds to wait between attempts at the spreadsheet (so N waits = N+1 attempts).
+# The REST hosts are the last resort and get one attempt each: from GitHub the
+# current one only ever times out, after ~2 minutes.
+XLS_WAITS = (5,)
+XLS_WAITS_PATIENT = (300, 600, 1200)   # --patient: ride out outages of up to ~35 min
 
 MIN_STATIONS = 10_000          # refuse to publish if fewer usable stations
 MAX_BAD_ROW_RATIO = 0.05       # refuse if more than 5% of rows fail to parse
@@ -100,7 +104,7 @@ def tls_context():
     return ctx
 
 
-def fetch_raw(retries=RETRIES_PER_SOURCE):
+def fetch_raw(xls_waits=XLS_WAITS):
     errors = []
     ctx = tls_context()
     for kind, url in SOURCES:
@@ -108,7 +112,8 @@ def fetch_raw(retries=RETRIES_PER_SOURCE):
             errors.append(f"{url}: skipped, xlrd is not installed")
             log(f"skip {url}: xlrd is not installed (pip install -r scripts/requirements.txt)")
             continue
-        for attempt in range(1, retries + 1):
+        waits = xls_waits if kind == "xls" else ()
+        for attempt in range(1, len(waits) + 2):
             try:
                 log(f"GET {url} (attempt {attempt})")
                 accept = "application/vnd.ms-excel" if kind == "xls" else "application/json"
@@ -127,8 +132,9 @@ def fetch_raw(retries=RETRIES_PER_SOURCE):
             except (urllib.error.URLError, TimeoutError, OSError, ValueError, DataError) as e:
                 errors.append(f"{url} #{attempt}: {e}")
                 log(f"  failed: {e}")
-                if attempt < retries:
-                    time.sleep(5 * attempt)
+                if attempt <= len(waits):
+                    log(f"  retrying in {waits[attempt - 1]} s")
+                    time.sleep(waits[attempt - 1])
     raise DataError("all sources failed:\n  " + "\n  ".join(errors))
 
 
@@ -343,15 +349,15 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="data/stations.json", help="output file")
     ap.add_argument("--input", help="parse a previously downloaded raw JSON file instead of fetching")
-    ap.add_argument("--retries", type=int, default=RETRIES_PER_SOURCE, choices=range(1, 6),
-                    metavar="N", help="attempts per source (1-5, default %(default)s)")
+    ap.add_argument("--patient", action="store_true",
+                    help="if the spreadsheet fails, keep retrying it for about 35 minutes (scheduled runs)")
     args = ap.parse_args(argv)
     try:
         if args.input:
             with open(args.input, "rb") as f:
                 raw = parse_body(f.read())
         else:
-            raw = fetch_raw(args.retries)
+            raw = fetch_raw(XLS_WAITS_PATIENT if args.patient else XLS_WAITS)
         result = transform(raw)
         write_atomic(args.out, result)
     except (DataError, OSError, ValueError) as e:

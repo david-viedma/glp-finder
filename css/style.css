@@ -199,6 +199,18 @@ button, input { font: inherit; }
 /* ---------- footer ---------- */
 .foot { font-size: .8rem; color: var(--muted); padding: 10px 14px max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: #fff; }
 .foot p { margin: 4px 0; }
+.foot summary { display: none; }
+/* Desktop: a single line; the privacy text opens above it, over the page.
+   On smaller screens app.js keeps the text open and there is no summary. */
+@media (min-width: 900px) {
+  .foot { position: relative; display: flex; justify-content: space-between; gap: 4px 24px;
+    font-size: .75rem; padding: 4px 14px; }
+  .foot p { margin: 0; }
+  .foot summary { display: list-item; cursor: pointer; white-space: nowrap; text-decoration: underline; }
+  .foot details p { position: absolute; right: 14px; bottom: calc(100% + 8px); z-index: 1100; width: 460px;
+    padding: 12px 14px; font-size: .8rem; background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.25); }
+}
 .mkp-cl { padding: 5px 7px; font-size: 13px; box-shadow: 0 0 0 3px rgba(255,255,255,.6), 0 1px 4px rgba(0,0,0,.5); }
 .mkp-cl small { font-size: 10px; font-weight: 600; opacity: .9; }
 .mkp-none { background: var(--neutral); }

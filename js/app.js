@@ -1288,6 +1288,13 @@
   syncControls();
   setMode(state.mode, false);
 
+  // Privacy text: collapsed on desktop, always open on smaller screens
+  // (900px matches the desktop layout in style.css).
+  var wide = window.matchMedia('(min-width: 900px)');
+  function syncPrivacy() { $('privacy').open = !wide.matches; }
+  syncPrivacy();
+  wide.addEventListener('change', syncPrivacy);
+
   // Use whichever is newer: the published stations.json or the copy saved on
   // this device by an earlier "Actualizar precios".
   var published = fetch(DATA_URL, { cache: 'no-cache' })
